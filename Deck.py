@@ -8,10 +8,13 @@ class Card:
 
 
 	def use(self, player_id):
-		return self.action_function(player_id)
+		return self.action_function(player_id, self.value)
 
 	def __str__(self):
 		return "(%d) %s"%(self.value, self.name)
+
+	def __repr__(self):
+		return self.__str__();
 
 	def __eq__(self, other):
 		return isinstance(other, Card) and self.value == other.value
@@ -45,6 +48,7 @@ class Deck:
 	def draw(self):
 		if self.current_size == 0:
 			return None
+		self.current_size -= 1
 		return self.current_deck.pop()
 
 	def add_card(self, card):
@@ -78,25 +82,24 @@ PLAYER
 
 '''
 
-def init_deck(callbacks):
-	if len(callbacks) != 8:
-		return None
-	deck = Deck()
-	cards = [
-		(5, ("Batman", 	 	1,	callbacks[0])),
-		(2, ("Catwomen",	2,	callbacks[1])),
-		(2, ("Bane", 	 	3,	callbacks[2])),
-		(2, ("Robin", 		4,	callbacks[3])),
-		(2, ("Poison Ivy",	5,	callbacks[4])),
-		(1, ("Two Face", 	6,	callbacks[5])),
-		(1, ("Harley Quinn",7,	callbacks[6])),
-		(1, ("Joker",		8,	callbacks[7])),
-	]
+CARD_NAMES = {
+	1 : "Batman",
+	2 : "Cat Women",
+	3 : "Bane",
+	4 : "Robin",
+	5 : "Poison Ivy",
+	6 : "Two Face",
+	7 : "Harley Quinn",
+	8 : "Joker"
+}
 
-	for count, card_info in cards:
-		name, value, callback = card_info
+def init_deck(callback):
+	deck = Deck()
+	card_distribution = [ 5, 2, 2, 2, 2, 1, 1, 1 ]
+
+	for i, count in enumerate(card_distribution):
 		for _ in range(count):
-			deck.add_card(Card(name, value, callback))
+			deck.add_card(Card(CARD_NAMES[i + 1], i + 1, callback))
 
 	deck.init()
 

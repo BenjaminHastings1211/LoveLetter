@@ -7,16 +7,10 @@ class Player:
 		self.name = name
 		self.points = 0
 		self.hand = []
-		self.hand_history = []
-		self.cards_played = 0
 		self.cards_in_hand = 0
-		self.state = IN_ROUND
 
 	def round_init(self):
 		self.cards_in_hand = 0
-		self.cards_played = 0
-		self.state = IN_ROUND
-		self.hand_history.clear()
 		self.hand.clear()
 
 	def deal_card(self, card):
@@ -36,38 +30,21 @@ class Player:
 		#	- add it to history
 		#	- do the action
 		#	- ...
+		card = self.hand[hand_index]
+		card = self.hand.pop(hand_index);
+		self.cards_in_hand -= 1
 
-		success = card.use(self.player_id)
-
-		if success:
-			card = self.hand.pop(idx);
-			self.cards_in_hand -= 1
-			self.cards_played += 1
-			self.hand_history.append(card)
+		success = card.use(self.id)
 
 		return success
 
+	def get_playable_cards(self):
+		pass
+		# hand = []
 
-	def reveal_hand(self):
-		if self.cards_in_hand == 0:
-			return None
-		return self.hand[0]
+		# for card in self.hand:
+		# 	if card.value == 7:
 
-	def get_score(self):
-		return self.points
-
-	def reveal_hand_history(self):
-		return self.hand_history
-
-	def eliminate(self, by_player):
-		self.state = ELIMINATED
-
-		# remove card from hand and add it to history
-		if self.cards_in_hand == 1:
-			self.hand_history.append(self.hand.pop())
-
-	def is_in_round(self):
-		return self.state == IN_ROUND
 
 	def __eq__(self, other):
 		return isinstance(other, Player) and self.player_id == other.player_id

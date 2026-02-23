@@ -8,10 +8,17 @@ class Agent(Player):
 
 	def choose_card(self, game_state):
 		# select card randomly
-		c_idx = randint(0,self.cards_in_hand)
-		card = self.hand.pop(c_idx)
-
-		card.use_card()
+		c_idx = randint(0,self.cards_in_hand - 1)
+		
+		self.use_card(c_idx)
 
 	def choose_target(self, game_state, reasoning):
+		targets = game_state.get_targetable_players(reasoning == 5)
+		p_idx = randint(0,len(targets) - 1)
+		return targets[p_idx]
+
+	def guess_player_hand(self, game_state, target_pid):
+		return randint(1,8)
+
+	def process_event(self, game_state, event):
 		pass
