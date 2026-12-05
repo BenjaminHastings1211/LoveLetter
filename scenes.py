@@ -176,6 +176,36 @@ class Scenes:
 				Par(*[leave(c) for c in cards]))
 		return Lazy(build)
 
+	def peek(self, target, ev):
+		"""Priest: the target's card goes to the middle and grows. Only the player who played the Priest is
+		told what it is (ev.revealed_value), for them it turns face up; everyone else sees it stay face down."""
+		def build():
+			t, L = self.t, self.layout()
+			hand = t.hands.get(target) or []
+			if not hand:
+				return Wait(0)
+			key = hand.pop()
+			t.shift[target].dx = 0.0
+			x, y = L.hand_xy(target, 0, 1)
+			s = Sprite(key, x, y, L.hand_h(target))
+			mid = (L.cx, L.cy)
+			big_h = L.disc_h * 1.15 * 1.3
+			steps = [Call(lambda: self.sprites.append(s)),
+				self.move(s, key, mid, L.disc_h * 1.15),
+				Wait(0.15),
+				Tween(s, {"h": big_h}, 0.35, ease_out)]
+			if ev.revealed_value is not None:
+				steps += [Wait(0.2), self.move(s, ev.revealed_value, mid, big_h, 0.5), Wait(1.2)]
+			else:
+				steps.append(Wait(0.7))
+
+			def back():
+				self.sprites.remove(s)
+				hand.append(key)
+			steps += [self.move(s, key, L.hand_xy(target, 0, 1), L.hand_h(target)), Call(back)]
+			return Seq(*steps)
+		return Lazy(build)
+
 	def to_aside(self):
 		"""A face down card from the deck onto the set-aside pile (burned card, or one of the removed cards)."""
 		def build():
@@ -206,11 +236,13 @@ class Scenes:
 
 	def play(self, ev, public, hand, me):
 		"""A card is played: it flies to the pile and turns face up, then whatever it did
-		(swap, Baron comparison, forced discard, replacement draw), then the next player draws.
+		(swap, Priest peek, Baron comparison, forced discard, replacement draw), then the next player draws.
 		public/hand are the state after the event."""
 		steps = [self.to_discard(ev.pid, ev.card_value)]
 		if ev.swap and ev.target_pid is not None:
 			steps += [Wait(PAUSE), self.swap(ev.pid, ev.target_pid, hand)]
+		if ev.card_value == 2 and ev.target_pid is not None:
+			steps += [Wait(PAUSE), self.peek(ev.target_pid, ev)]
 		if ev.card_value == 3 and ev.target_pid is not None:
 			steps += [Wait(PAUSE), self.compare(ev.pid, ev.target_pid, ev)]    # also puts the loser on their pile
 		elif ev.discard_by is not None and ev.discard is not None:

@@ -431,19 +431,24 @@ class App:
 		self.selectable = None
 		self.target_choices = None
 		self.prompt.configure(text="")
-		for w in self.choices.winfo_children():
-			w.destroy()
+		self._clear_choices()
 		self.redraw()
 
 	def _tick(self):
 		if self.turn_deadline is not None:
 			self.status.configure(text="Your turn!  (%ds)" % max(0, int(self.turn_deadline - time.monotonic())))
 
+	def _clear_choices(self):
+		for w in self.choices.winfo_children():
+			w.destroy()
+		# Tk keeps a frame at its last size once its children are gone, which left the card-image
+		# grid's height behind and squeezed the log; reset it so the frame collapses again
+		self.choices.configure(width=1, height=1)
+
 	def _ask(self, text, options):
 		# options: list of (label, callback, card value or None), shown as a grid of buttons
 		self.prompt.configure(text=text)
-		for w in self.choices.winfo_children():
-			w.destroy()
+		self._clear_choices()
 		self.thumbs = []
 		for i, (label, cb, card) in enumerate(options):
 			kw = {}
