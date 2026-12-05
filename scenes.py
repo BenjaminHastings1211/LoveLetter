@@ -173,7 +173,7 @@ class Scenes:
 				self.sprites.remove(sprite)
 		self.parked.clear()
 
-	def face_off(self, who, known, losers, winners, staged, home, sequential, park=False):
+	def face_off(self, who, known, losers, winners, staged, home, sequential, park=False, secret=(), grow_winners=True):
 		"""Cards are turned over and compared: the one place Baron and the end of the round share.
 
 		who         player ids whose single hand card is shown, in order
@@ -186,6 +186,10 @@ class Scenes:
 		sequential  turn them over one at a time, in order, to build up suspense
 		park        the play that this is part of has ended the round: the winners' cards are left in the middle
 		            (self.parked) for the end-of-round showdown to pick up, instead of going home
+		secret      pids whose card stays face down in the middle even though it is in `known`; it turns over on its
+		            way to the pile (a Baron the viewer only watches: compared in secret, the loser's card is shown when it goes)
+		grow_winners  False: once the losers are gone the winners' cards just go home, without the extra showing in the
+		            middle (a Baron that does not end the round)
 		A lone card (the last player standing) goes straight to the middle: face up, big, held, then home.
 		"""
 		def build():
@@ -224,7 +228,8 @@ class Scenes:
 						cards[pid] = (s, key)
 						self.sprites.append(s)
 					v = value_of(pid)
-					return self.move(s, v if v is not None else s.key, stage(i, pid), big_h * (1.2 if single else 1), 0.7)
+					face = v if v is not None and pid not in secret else s.key
+					return self.move(s, face, stage(i, pid), big_h * (1.2 if single else 1), 0.7)
 				return Lazy(b)
 
 			def to_pile(pid):
@@ -279,14 +284,16 @@ class Scenes:
 					for p in winners:
 						self.parked[p] = cards[p]
 				steps += [Wait(0.4), Call(leave_out)]
-			elif winners:
+			elif winners and grow_winners:
 				steps += [Wait(0.9), Par(*[to_middle(i, p) for i, p in enumerate(winners)]), Wait(1.5), Par(*[go_home(p) for p in winners])]
+			elif winners:
+				steps += [Wait(0.3), Par(*[go_home(p) for p in winners])]
 			return Seq(*steps)
 		return Lazy(build)
 
 	def compare(self, a, b, ev, park=False):
-		"""Baron: both cards go to the middle and turn over (the ones this viewer is allowed to see), the loser's
-		goes to their pile, the winner's grows and stays in the middle a while and then goes back to their hand.
+		"""Baron: both cards go to the middle and turn over (the ones this viewer is allowed to see; between two other
+		players both stay face down), the loser's goes to their pile (turning over on the way), the winner's grows and stays in the middle a while and then goes back to their hand.
 		The two players involved see each other's card, everybody else only sees the loser's."""
 		known = {}
 		if ev.revealed_value is not None:
@@ -297,7 +304,10 @@ class Scenes:
 			known[ev.discard_by] = ev.discard
 		loser = ev.discard_by
 		winners = [p for p in (a, b) if p != loser]      # a tie has no loser: both cards stay and go back
-		return self.face_off([a, b], known, [loser] if loser is not None else [], winners, "middle", "hand", False, park)
+		# a Baron between two others is compared in secret: both cards stay face down in the middle, the loser's
+		# turns over as it goes to the pile
+		secret = [loser] if loser is not None and self.t.me not in (a, b) else []
+		return self.face_off([a, b], known, [loser] if loser is not None else [], winners, "middle", "hand", False, park, secret, grow_winners=False)
 
 	def peek(self, target, ev):
 		"""Priest: the target's card goes over the mat of the player looking at it and grows. Only the player who played the Priest is
