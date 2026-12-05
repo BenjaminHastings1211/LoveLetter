@@ -2,13 +2,13 @@
 	"name": "Batman",
 	"back": "back.jpg",
 	"cards": {
-		"1": {"name": "Batman", "front": "1.jpg", "description": "Name a card (not Batman) and pick a player. If they hold it they are out, and you score a point (no point for Robin)."},
-		"2": {"name": "Cat Women", "front": "2.jpg", "description": "Look at another player's hand."},
-		"3": {"name": "Bane", "front": "3.jpg", "description": "Compare hands with another player. The lower card is out. A tie changes nothing."},
-		"4": {"name": "Robin", "front": "4.jpg", "description": "Until your next turn other players' cards cannot pick you."},
-		"5": {"name": "Poison Ivy", "front": "5.jpg", "description": "Pick any player, you too. They discard their card and draw a new one. Discarding the Joker puts them out."},
-		"6": {"name": "Two Face", "front": "6.jpg", "description": "Trade hands with another player."},
-		"7": {"name": "Harley Quinn", "front": "7.jpg", "description": "You must play this if the other card in your hand is Poison Ivy or Two Face."},
-		"8": {"name": "Joker", "front": "8.jpg", "description": "If you play or discard this card you are out."}
+		"1": {"name": "Batman",       "front": "1.jpg"},
+		"2": {"name": "Cat Women",    "front": "2.jpg"},
+		"3": {"name": "Bane",         "front": "3.jpg"},
+		"4": {"name": "Robin",        "front": "4.jpg"},
+		"5": {"name": "Poison Ivy",   "front": "5.jpg"},
+		"6": {"name": "Two Face",     "front": "6.jpg"},
+		"7": {"name": "Harley Quinn", "front": "7.jpg"},
+		"8": {"name": "Joker",        "front": "8.jpg"}
 	}
 }

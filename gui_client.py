@@ -26,7 +26,7 @@ from anim import Animator, Seq, Call
 from client import Client
 from scenes import Scenes
 from table import Table, Layout, TextSprite, CARD_ASPECT
-from Deck import CARD_NAMES, CARD_DISTRIBUTION, card_name, card_text, set_pack, card_image_path
+from Deck import CARD_NAMES, CARD_DISTRIBUTION, card_name, set_pack, card_image_path
 from HumanLogic import describe_event
 from TerminalRender import describe_round_result, card_to_str
 
@@ -210,11 +210,9 @@ class App:
 		for ev in ("<Button-2>", "<Button-3>"):         # right click (Button-2 on a Mac)
 			self.canvas.bind(ev, lambda e: self._back())
 		root.bind("<Escape>", lambda e: self._back())
-		self.canvas.bind("<Leave>", self._pointer_left)
+		self.canvas.bind("<Leave>", lambda e: (setattr(self, "_pointer", None), self._set_hover(None)))
 		self.hover = None          # the pickable seat the pointer is over while choosing a target, drawn a little lighter
 		self._pointer = None
-		self._zoom_value = None    # the card under the pointer, shown enlarged with its rules
-		self._zoom_anchor = (0, 0) # where the pointer was when that card was first hovered (the zoom sits next to it)
 
 		wrap = SIDEBAR_W - 24
 		self.status = tk.Label(side, text="Connecting...", bg=BG, fg=ACCENT, font=("Helvetica", 15, "bold"), anchor="w", justify="left", wraplength=wrap)
@@ -467,72 +465,6 @@ class App:
 	def _hover_move(self, e):
 		self._pointer = (e.x, e.y)
 		self._refresh_hover()
-		self._sync_zoom()
-
-	def _pointer_left(self, e):
-		self._pointer = None
-		self._set_hover(None)
-		self._set_zoom(None)
-
-	# ------------------------------------------------------------ card zoom
-
-	def _card_under(self, x, y):
-		"""The value of the topmost face up card at (x, y), "keep" when the pointer is on the zoom itself, else None."""
-		c = self.canvas
-		for item in reversed(c.find_overlapping(x, y, x, y)):
-			tags = c.gettags(item)
-			if "zoom" in tags:
-				return "keep"
-			for tag in tags:
-				if len(tag) > 1 and tag[0] == "v" and tag[1:].isdigit():
-					return int(tag[1:])
-		return None
-
-	def _sync_zoom(self):
-		if self._pointer is None:
-			return self._set_zoom(None)
-		v = self._card_under(*self._pointer)
-		if v != "keep":
-			self._set_zoom(v)
-
-	def _set_zoom(self, value):
-		if value != self._zoom_value:
-			self._zoom_value = value
-			self._zoom_anchor = self._pointer or (0, 0)
-			self._draw_zoom()
-
-	def _draw_zoom(self):
-		"""The hovered card, enlarged, with its name and what it does, next to the pointer."""
-		c = self.canvas
-		c.delete("zoom")
-		v = self._zoom_value
-		W, H = c.winfo_width(), c.winfo_height()
-		if v is None or W < 100 or H < 100:
-			return
-		try:
-			big_h = max(180, min(self.layout().card_h * 2.6, H * 0.5, 340))
-			img = self.card_img(v, big_h)
-		except (KeyError, OSError, ValueError):
-			return                      # no art for this card, nothing to zoom
-		w = img.width()
-		text = card_text(v)
-		lines = bubbles.wrap(text, self.bubble_font.measure, w - 20) if text else []
-		line_h = self.bubble_font.metrics("linespace")
-		panel_h = 12 + 20 + (line_h * len(lines) + 6 if lines else 0) + 8
-		total_h = big_h + 6 + panel_h
-		px, py = self._zoom_anchor
-		x0 = px + 28 if px + 28 + w <= W - 8 else px - 28 - w          # right of the pointer, or left when there is no room
-		y0 = min(max(py - total_h / 2, 8), max(8, H - 8 - total_h))
-		x0 = min(max(x0, 8), W - 8 - w)
-		bubbles._round_rect(c, x0 + 3, y0 + 4, x0 + w + 3, y0 + total_h + 4, 10, fill="#06150d", outline="", tags="zoom")
-		c.create_image(x0 + w / 2, y0 + big_h / 2, image=img, tags="zoom")
-		c.create_rectangle(x0, y0, x0 + w, y0 + big_h, outline=ACCENT, width=2, tags="zoom")
-		py0 = y0 + big_h + 6
-		bubbles._round_rect(c, x0, py0, x0 + w, py0 + panel_h, 10, fill="#0d2f20", outline="#2f8a60", tags="zoom")
-		c.create_text(x0 + w / 2, py0 + 18, text="%s  (%d)" % (card_name(v), v), fill=FG, font=("Helvetica", 12, "bold"), tags="zoom")
-		for i, line in enumerate(lines):
-			c.create_text(x0 + 10, py0 + 34 + i * line_h, text=line, anchor="nw", fill=MUTED, font=("Helvetica", 12), tags="zoom")
-
 
 	def _refresh_hover(self):
 		pid = None
@@ -592,7 +524,7 @@ class App:
 				playable = pid == me and bool(self.selectable) and j in self.selectable
 				raised = pid == me and j == self.pending_card
 				lift = 22 if raised else 0
-				img = c.create_image(x, y - lift, image=self.card_img(key, h), tags=("hand", "v%s" % key) if isinstance(key, int) else "hand")
+				img = c.create_image(x, y - lift, image=self.card_img(key, h), tags="hand")
 				items.append(img)
 				if playable or raised:
 					c.create_rectangle(x - w / 2 - 2, y - lift - h / 2 - 2, x + w / 2 + 2, y - lift + h / 2 + 2, outline=ACCENT, width=3, tags="hand")
@@ -621,7 +553,7 @@ class App:
 			if disc:
 				for j, v in enumerate(disc):
 					bx, by = L.disc_xy(pid, j)
-					items.append(c.create_image(bx, by, image=self.card_img(v, dh), tags="v%s" % v))
+					items.append(c.create_image(bx, by, image=self.card_img(v, dh)))
 			if pid == me and self.pending_card is not None and self.selected_card is None:
 				# a card is picked up: this is where it is played
 				bx, by = L.disc_xy(pid, len(disc))
@@ -673,7 +605,7 @@ class App:
 				c.create_text(sp.x + 2, sp.y + 3, text=sp.text, fill="#06150d", font=("Helvetica", size, "bold"))
 				c.create_text(sp.x, sp.y, text=sp.text, fill=sp.color, font=("Helvetica", size, "bold"))
 			else:
-				c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws), tags="v%s" % sp.key if (isinstance(sp.key, int) and sp.ws == 1.0) else "")
+				c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
 
 		# chat bubbles over the top, they may cover other players' things for a moment
 		now = time.monotonic()
@@ -686,7 +618,6 @@ class App:
 			box = bubbles.place(L.mat(key), size, (W, H))
 			bubbles.draw(c, b["lines"], line_h, box, ph[0], ph[1], TABLE)
 
-		self._draw_zoom()       # the card being looked at stays on top of everything
 
 	def end_round(self, text, game_over):
 		self.clear_turn()
@@ -831,7 +762,6 @@ class App:
 			% card_name(self.view.hand[index].value), [])
 
 	def _confirm_click(self, e):
-		self._set_zoom(None)       # clicking a card is acting on it, the zoom has done its job
 		# the lifted card is played by clicking the strip of your mat above the hand (where the next discard goes)
 		if not self.view or self.pending_card is None or self.selected_card is not None or self.animator.busy:
 			return
