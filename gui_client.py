@@ -95,6 +95,7 @@ class GuiClient(Client):
 		elif kind == "state":
 			self.pid = msg["pid"]  # changes when the host ends the game
 			self._update(msg)
+			self.ui.post(self.ui.set_deal_label, {"lobby": "Start game", "round_over": "Next hand"}.get(msg["phase"]))
 			if msg["phase"] == "lobby":
 				self.ui.post(self.ui.show_lobby, list(msg["players"]), None, msg["host"], dict(self.colors), msg.get("points_to_win"))
 			else:
@@ -141,6 +142,7 @@ class GuiClient(Client):
 			self._chat_ids.discard(msg["reply_to"])
 			if not msg["ok"]:
 				self.ui.post(self.ui.log, "! %s" % msg["error"], "bad")
+				self.ui.post(self.ui.restore_deal_label)      # a /start the server refused
 		elif not msg["ok"]:
 			self.ui.post(self.ui.play_rejected, msg["error"])
 
@@ -192,6 +194,8 @@ class App:
 		self.preview = None        # {"index", "value"} of that card, until the server confirms the move or it is taken back
 		self.history = []          # snapshots of the choices before each step, so a step can be taken back
 		self._asked = ("", [])
+		self.deal_label = None     # "Start game" / "Next hand" on the deck, for the host, while no round is running
+		self._deal_last = None     # the same, kept so a refused /start can put it back
 		self.selectable = None     # hand indexes that can be clicked right now
 		self.target_choices = None # pid -> callback while a target is being picked
 		self.img_src = {}
@@ -364,12 +368,51 @@ class App:
 		if host:
 			self.log("You are the host. Type /start to start the game, /exit to go back to the lobby, /pace to speed up or slow down animations, /help for more.", "head")
 
+	# ------------------------------------------------------------ deal button
+
+	def set_deal_label(self, label):
+		self.deal_label = self._deal_last = label
+		self.redraw()
+
+	def restore_deal_label(self):
+		if self._deal_last and not self.deal_label:
+			self.deal_label = self._deal_last
+			self.redraw()
+
+	def _is_host(self):
+		host = self.client.host      # the join reply says True / False, the lobby after that gives the host's name
+		return host is True or (bool(host) and host == getattr(self, "my_name", None))
+
+	def _deal_click(self):
+		if not self.deal_label:
+			return
+		self.deal_label = None      # one click, one /start
+		self.client.chat("/start")
+		self.redraw()
+
+	def _deal_active(self):
+		return bool(self.deal_label and self._is_host())
+
+	def _draw_deal_button(self, L, t, dx_, dy_):
+		"""For the host, between rounds: plain text above the deck. Clicking the text or the deck itself deals."""
+		c = self.canvas
+		# bound on the tag, the deck is redrawn from scratch every time, so these only act while the text is up
+		c.tag_bind("deck", "<Button-1>", lambda e: self._deal_active() and self._deal_click())
+		c.tag_bind("deck", "<Enter>", lambda e: c.configure(cursor="hand2" if self._deal_active() else ""))
+		c.tag_bind("deck", "<Leave>", lambda e: c.configure(cursor=""))
+		if not self._deal_active():
+			return
+		x, y = L.stack_top((dx_, dy_), max(1, t.deck))
+		text = c.create_text(x, y - L.card_h / 2 - 16, text=self.deal_label, fill=ACCENT, font=("Helvetica", 15, "bold"))
+		c.addtag_withtag("deck", text)
+
 	def show_lobby(self, players, max_players, host=None, colors=None, points_to_win=None):
 		if self.table.names and not self.table.in_lobby:   # coming back from a game the host ended
 			self.clear_turn()
 		# the table is up already: a seat for everyone who has joined and the deck where it will be dealt from,
 		# so when the game starts the deal just plays on this table
 		self.preview = None
+		self.deal_label = self._deal_last = "Start game"
 		me = getattr(self, "my_name", None) or self.client.name
 		self.table.lobby(players, me if me in players else None, sum(CARD_DISTRIBUTION), colors or self.client.colors, points_to_win)
 		self.sprites.clear()
@@ -390,6 +433,7 @@ class App:
 
 	def start_round(self, public, hand, pid):
 		self.preview = None
+		self.deal_label = self._deal_last = None
 		self.animator.run(self.scenes.deal(public, hand, pid))
 
 	def play_event(self, public, hand, pid, event, text):
@@ -460,15 +504,10 @@ class App:
 		x0, y0, x1, y1 = L.board_box()
 		bubbles._round_rect(c, x0 + 2, y0 + 3, x1 + 2, y1 + 3, 12, fill="#06150d", outline="")
 		bubbles._round_rect(c, x0, y0, x1, y1, 12, fill="#0d2f20", outline="#2f8a60")
-		if t.points_to_win:      # "First to N" above the scoreboard: the number bold in the same yellow as the "+1"
-			ty = y0 - 16
-			lab = c.create_text(0, ty, text="First to ", anchor="w", fill=MUTED, font=("Helvetica", 12))
-			num = c.create_text(0, ty, text=str(t.points_to_win), anchor="w", fill=ACCENT, font=("Helvetica", 14, "bold"))
-			lab_w = c.bbox(lab)[2] - c.bbox(lab)[0]
-			total = lab_w + c.bbox(num)[2] - c.bbox(num)[0]
-			left = (x0 + x1) / 2 - total / 2
-			c.coords(lab, left, ty)
-			c.coords(num, left + lab_w, ty)
+		if t.points_to_win:      # "First to N" above the scoreboard, right edge on the board's: the number bold in the same yellow as the "+1"
+			ty = y0 - 20
+			num = c.create_text(x1, ty, text=str(t.points_to_win), anchor="e", fill=ACCENT, font=("Helvetica", 19, "bold"))
+			c.create_text(c.bbox(num)[0], ty, text="First to ", anchor="e", fill=FG, font=("Helvetica", 16))
 		c.create_text((x0 + x1) / 2, y0 + 16, text="Scores", fill=MUTED, font=("Helvetica", 11, "bold"))
 		for pid in L.ids:
 			y = L.board_row_y(pid)
@@ -507,15 +546,15 @@ class App:
 			self.hover = pid
 			self.redraw()
 
-	def _draw_stack(self, L, x, y, count, h):
+	def _draw_stack(self, L, x, y, count, h, tag=None):
 		"""count face down cards piled up, the bottom one at (x, y), each one a little up and left of the last."""
 		c = self.canvas
 		w = h / CARD_ASPECT
 		img = self.card_img("back", h)
 		for i in range(count):
 			cx, cy = L.stack_top((x, y), i + 1)
-			c.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline="#07180f", fill="#07180f")   # edge, so the layers read as separate cards
-			c.create_image(cx, cy, image=img)
+			c.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline="#07180f", fill="#07180f", tags=tag)   # edge, so the layers read as separate cards
+			c.create_image(cx, cy, image=img, tags=tag)
 
 	def layout(self):
 		return Layout(self.canvas.winfo_width(), self.canvas.winfo_height(), self.table.order(), self.table.me)
@@ -607,10 +646,12 @@ class App:
 		# the draw deck and the set-aside pile are real stacks, one layer per card
 		dx_, dy_ = L.deck_xy()
 		if t.deck > 0:
-			self._draw_stack(L, dx_, dy_, t.deck, L.card_h)
+			self._draw_stack(L, dx_, dy_, t.deck, L.card_h, "deck")
 		else:
 			c.create_rectangle(dx_ - L.card_w / 2, dy_ - L.card_h / 2, dx_ + L.card_w / 2, dy_ + L.card_h / 2, outline="#2f8a60", dash=(4, 4))
 		c.create_text(dx_, dy_ + L.card_h / 2 + 14, text="Deck: %d" % t.deck, fill=FG, font=("Helvetica", 12, "bold"))
+
+		self._draw_deal_button(L, t, dx_, dy_)
 
 		# corner: the face down pile set aside at the start of the round, only ever the top card is taken
 		ax, ay = L.aside_xy()
@@ -650,6 +691,8 @@ class App:
 			self.info.configure(text="Waiting for the host to /exit back to the lobby")
 			self.log("Game over", "head")
 		else:
+			self.deal_label = self._deal_last = "Next hand"
+			self.redraw()
 			self.status.configure(text="Round over")
 			self.info.configure(text="Waiting for the host to start the next round...")
 
