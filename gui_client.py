@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 import bubbles
 import protocol as proto
-from anim import Animator, Seq, Call
+from anim import Animator, Seq, Call, Wait
 from client import Client, rejoin_command
 from scenes import Scenes
 from table import Table, Layout, TextSprite, CARD_ASPECT
@@ -41,6 +41,7 @@ SHIELD_OPACITY = 0.88   # how solid the protection shield is drawn
 SHIELD_SIZE = 1.25     # its size, in card heights
 BADGE_SIZE = 0.3       # the ? / X laid on an accused card, as a share of the card height
 
+CLOCK_HOLD = 0.8     # seconds another player's turn clock stays up before their already queued move is shown
 FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
 
 BG = "#1e2a38"
@@ -775,7 +776,7 @@ class App:
 				continue
 			line_h = self.bubble_font.metrics("linespace")
 			size = (max(self.bubble_font.measure(s) for s in b["lines"]) + 2 * bubbles.PAD, line_h * len(b["lines"]) + 2 * bubbles.PAD)
-			box = bubbles.place(L.mat(key), size, (W, H))
+			box = bubbles.place(L.mat(key), size, (W, H), below=key not in L.plate_below)
 			bubbles.draw(c, b["lines"], line_h, box, ph[0], ph[1], TABLE, runs=b.get("runs"), measure=self.bubble_font.measure)
 
 		# the turn's seconds, last of all so nothing (a card in flight, the shield, a chat bubble) covers them: on the
@@ -860,6 +861,10 @@ class App:
 		self.clock = (pid, deadline)
 		self._clock_shown = None
 		self.redraw()
+		if pid != self.table.me:
+			# a bot moves faster than the animations in front of it play, so its move is already queued right behind
+			# this clock and would clear it in the same frame: hold the queue a moment so the clock can be seen
+			self.animator.run(Wait(CLOCK_HOLD))
 
 	def _clock_left(self):
 		return max(0, int(self.clock[1] - time.monotonic())) if self.clock else None

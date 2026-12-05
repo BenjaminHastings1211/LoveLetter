@@ -106,18 +106,26 @@ def phase(age, dur):
 	return 1.0, 0.0
 
 
-def place(mat, size, canvas):
+def place(mat, size, canvas, below=False):
 	"""Where a bubble of `size` goes for a seat whose mat is `mat` = (x0, y0, x1, y1), inside canvas = (W, H).
 	Preferably above the mat's top right corner. If that would leave the canvas it goes beside the corner
 	instead. Returns (x0, y0, x1, y1, tip) with tip the point the tail points at (None when the bubble
 	had to be pushed over the mat and a tail would point nowhere)."""
 	w, h = size
 	W, H = canvas
-	ax, ay = mat[2] - 18, mat[1]                     # the corner the bubble belongs to
-	x0, y1 = ax - 22, ay - TAIL
-	y0 = y1 - h
+	if below:      # a seat in the top row: the bubble drops from the mat's bottom right corner towards the middle of the table
+		ax, ay = mat[2] - 18, mat[3]
+		x0, y0 = ax - 22, ay + TAIL
+		y1 = y0 + h
+		no_room = y1 > H - MARGIN
+	else:          # preferably above the top right corner, rising towards the middle
+		ax, ay = mat[2] - 18, mat[1]
+		x0, y1 = ax - 22, ay - TAIL
+		y0 = y1 - h
+		no_room = y0 < MARGIN
 	tip = (ax, ay)
-	if y0 < MARGIN:                                  # no room above: beside the corner, tail pointing left
+	if no_room:                                      # beside the corner instead, tail pointing left
+		ay = mat[1]
 		x0, y0 = mat[2] + TAIL, ay
 		tip = (mat[2], ay + min(h / 2, 24))
 	x1 = x0 + w
@@ -158,6 +166,9 @@ def draw(c, lines, line_h, box, scale, fade, table_color, font_name="Helvetica",
 		if y1 <= tip[1]:       # tail down from the bottom edge
 			bx = min(max(tip[0], x0 + 14), x1 - 14)
 			pts = [sx(bx - 8), by1 - 1, sx(bx + 8), by1 - 1, tx, ty]
+		elif y0 >= tip[1]:     # tail up from the top edge (a bubble hanging below its seat)
+			bx = min(max(tip[0], x0 + 14), x1 - 14)
+			pts = [sx(bx - 8), by0 + 1, sx(bx + 8), by0 + 1, tx, ty]
 		else:                  # tail left from the left edge
 			by = min(max(tip[1], y0 + 12), y1 - 12)
 			pts = [bx0 + 1, sy(by - 8), bx0 + 1, sy(by + 8), tx, ty]
