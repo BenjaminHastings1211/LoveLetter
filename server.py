@@ -2,9 +2,9 @@
 Love Letter server. One game room, one TCP connection per player (see protocol.py).
 
 Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
-Console:  type commands in this terminal:  start | end | bot add n | bot remove n | players | help | quit
+Console:  type commands in this terminal:  start | end | bot add n [kind] | bot remove n [kind] | players | help | quit
 Host:     the first human to join; sends /start, /exit, /pace, /pack, /points, /bot, /help as chat (never shown to other players)
-Bots:     `bot add n` spawns n bot.py processes that connect to this server like any client (random moves, 2s delay)
+Bots:     `bot add n [random|smart|monte]` spawns n bot.py processes that connect to this server like any client (2s delay)
 
 The server is authoritative: clients only ever send a requested action, the
 GameController validates it against the legal actions. Everything runs on one
@@ -33,6 +33,10 @@ log = logging.getLogger("server")
 
 TURN_TIMEOUT = 60              # seconds a connected player has to move
 DISCONNECTED_TURN_TIMEOUT = 3  # a player whose connection dropped is auto-played quickly
+# kinds of bot: name for the command line -> (how bot.py is told, name prefix at the table)
+BOT_KINDS = {"random": ("random", "Rando"), "smart": ("smart", "Smart"), "monte": ("montecarlo", "Monty")}
+BOT_KIND_ALIASES = {"montecarlo": "monte", "montycarlo": "monte", "mc": "monte", "heuristic": "smart"}
+DEFAULT_BOT_KIND = "smart"
 BOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py")   # bots are separate processes that join over TCP
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
@@ -397,7 +401,7 @@ class Server:
 		for line in ("Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby",
 			"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace,
 			"/pack [name] - list the card packs, or switch to one between rounds (now: %s)" % PACK["id"], "/points <n> - points needed to win, %d-%d, in the lobby only (now: %d)" % (MIN_POINTS, MAX_POINTS, self.point_threshold),
-				"/bot add <n> | /bot remove <n> - add or remove bots, in the lobby only",
+				"/bot add <n> [random|smart|monte] | /bot remove <n> [kind] - add or remove bots, in the lobby only",
 			"/help - show this list"):
 			host.push({"type": "notice", "text": line})
 
@@ -592,15 +596,20 @@ class Server:
 	# bot add <n> / bot remove <n>, returns an error message or None. Bots are separate bot.py processes that
 	# join over TCP like any client, so they show up in the lobby once they have connected.
 	def cmd_bot(self, args):
-		usage = "usage: bot add <n> | bot remove <n>"
-		if not args or args[0].lower() not in ("add", "remove") or len(args) > 2:
+		usage = "usage: bot add <n> [%s] | bot remove <n> [kind]   (default kind: %s)" % ("|".join(BOT_KINDS), DEFAULT_BOT_KIND)
+		if not args or args[0].lower() not in ("add", "remove") or len(args) > 3:
 			return usage
 		try:
-			n = int(args[1]) if len(args) == 2 else 1
+			n = int(args[1]) if len(args) >= 2 else 1
 		except ValueError:
 			return usage
 		if n < 1:
 			return usage
+		kind = None
+		if len(args) == 3:
+			kind = BOT_KIND_ALIASES.get(args[2].lower(), args[2].lower())
+			if kind not in BOT_KINDS:
+				return "unknown bot kind %r, choose from: %s" % (args[2], ", ".join(BOT_KINDS))
 		if self.game.state != LOBBY:
 			return "bots can only be added or removed in the lobby, end the game first"
 
@@ -609,14 +618,16 @@ class Server:
 			free = MAX_PLAYERS - len(self.game.players) - pending
 			if n > free:
 				return "no room for %d more bot%s (%d free seat%s)" % (n, "" if n == 1 else "s", free, "" if free == 1 else "s")
+			kind = kind or DEFAULT_BOT_KIND
 			for _ in range(n):
-				self._spawn_bot()
-			log.info("Added %d bot%s", n, "" if n == 1 else "s")
+				self._spawn_bot(kind)
+			log.info("Added %d %s bot%s", n, kind, "" if n == 1 else "s")
 			return
 
-		if not self.bots:
-			return "there are no bots"
-		for name in list(self.bots)[::-1][:n]:   # newest first
+		names = [name for name, proc in self.bots.items() if kind is None or proc.kind == kind]
+		if not names:
+			return "there are no %sbots" % (kind + " " if kind else "")
+		for name in names[::-1][:n]:   # newest first
 			proc = self.bots.pop(name)
 			proc.terminate()
 			proc.wait()   # the signal is instant, this only reaps the process
@@ -628,16 +639,19 @@ class Server:
 	def _session_names(self):
 		return {s.name for s in self.sessions.values()}
 
-	def _spawn_bot(self):
+	def _spawn_bot(self, kind):
+		wire_kind, prefix = BOT_KINDS[kind]
 		taken = self._session_names() | set(self.bots)
 		number = 1
-		while "Bot%d" % number in taken:
+		while "%s%d" % (prefix, number) in taken:
 			number += 1
-		name = "Bot%d" % number
+		name = "%s%d" % (prefix, number)
 		host, port = self.address
-		self.bots[name] = subprocess.Popen(
-			[sys.executable, BOT_SCRIPT, name, "--host", host, "--port", str(port)],
+		proc = subprocess.Popen(
+			[sys.executable, BOT_SCRIPT, name, "--kind", wire_kind, "--host", host, "--port", str(port)],
 			env={**os.environ, "LOVELETTER_BOT_KEY": self.bot_key}, stdin=subprocess.DEVNULL)
+		proc.kind = kind
+		self.bots[name] = proc
 
 	# the bot's connection is gone for good, make sure its process is too
 	def _reap_bot(self, name):
@@ -690,7 +704,7 @@ class Server:
 		elif cmd in ("quit", "exit", "stop"):
 			self._stop.set()
 		else:
-			print("commands: start | end | bot add n | bot remove n | players | quit")
+			print("commands: start | end | bot add n [kind] | bot remove n [kind] | players | quit")
 
 	# ------------------------------------------------------------ lifecycle
 
@@ -704,7 +718,7 @@ class Server:
 			log.warning("console input not available")
 
 		print("Listening on %s:%d" % (host, port))
-		print("commands: start | end | bot add n | bot remove n | players | quit")
+		print("commands: start | end | bot add n [kind] | bot remove n [kind] | players | quit")
 
 		try:
 			await self._stop.wait()
