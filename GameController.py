@@ -316,12 +316,11 @@ class GameController:
 		# Harley Quinn must be played if you also hold Poison Ivy or Two Face
 		forced_7 = 7 in values and (5 in values or 6 in values)
 
+		# every card in hand is offered, also when both are the same value (either one can be picked)
 		actions = []
-		seen = set()
 		for idx, card in enumerate(hand):
-			if card.value in seen or (forced_7 and card.value != 7):
+			if forced_7 and card.value != 7:
 				continue
-			seen.add(card.value)
 
 			if card.value in (1, 2, 3, 6):
 				targets = ps.get_targetable_players(False)

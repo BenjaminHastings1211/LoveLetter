@@ -30,14 +30,22 @@ class Scenes:
 
 	# ------------------------------------------------------------ building blocks
 
+	def flip(self, s, key_to, dur=0.3):
+		"""Turn a card over where it is."""
+		def turn():
+			s.key = key_to
+		return Seq(Tween(s, {"ws": 0.0}, dur / 2, ease_in), Call(turn), Tween(s, {"ws": 1.0}, dur / 2, ease_out))
+
 	def move(self, s, key_to, dst, h_to, dur=FLY):
-		"""Move an existing Sprite to dst and resize it. If key_to differs from its face it flips over half way."""
-		parts = [Tween(s, {"x": dst[0], "y": dst[1], "h": h_to}, dur, ease_in_out)]
-		if key_to != s.key:
-			def turn():
-				s.key = key_to
-			parts.append(Seq(Wait(dur * 0.3), Tween(s, {"ws": 0.0}, dur * 0.2, ease_in), Call(turn), Tween(s, {"ws": 1.0}, dur * 0.2, ease_out)))
-		return Par(*parts)
+		"""Move an existing Sprite to dst and resize it. If key_to differs from its face it flips over half way.
+		The face is looked at when the move starts, not when it is built, so a flip earlier in the same
+		scene is taken into account."""
+		def build():
+			parts = [Tween(s, {"x": dst[0], "y": dst[1], "h": h_to}, dur, ease_in_out)]
+			if key_to != s.key:
+				parts.append(Seq(Wait(dur * 0.3), self.flip(s, key_to, dur * 0.4)))
+			return Par(*parts)
+		return Lazy(build)
 
 	def fly(self, key_from, key_to, src, dst, h_from, h_to, on_land=None, dur=FLY):
 		"""One card from src to dst, gone from the air once it lands."""
@@ -195,7 +203,7 @@ class Scenes:
 				Wait(0.15),
 				Tween(s, {"h": big_h}, 0.35, ease_out)]
 			if ev.revealed_value is not None:
-				steps += [Wait(0.2), self.move(s, ev.revealed_value, mid, big_h, 0.5), Wait(1.2)]
+				steps += [Wait(0.15), self.flip(s, ev.revealed_value, 0.3), Wait(1.2)]
 			else:
 				steps.append(Wait(0.7))
 
