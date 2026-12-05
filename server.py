@@ -45,6 +45,7 @@ BOT_NAMES = ["Gus", "Mabel", "Otis", "Pearl", "Rex", "Ziggy", "Nova", "Biscuit",
 BOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py")   # bots are separate processes that join over TCP
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
+SEAT_GRACE = 45                # seconds a human who left the lobby (or a spectator) keeps their place, so their token still works
 RESET_GRACE = 90               # seconds a room with no human connected waits for someone to come back (a rejoin with a token) before it resets
 MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
 MAX_NAME_LENGTH = 20
@@ -89,6 +90,7 @@ class Connection:
 
 class Session:
 	def __init__(self, pid, name, token, is_bot=False, color=None, spectator=False):
+		self.expiry = None           # timer that releases the place of a lobby player / spectator who disconnected
 		self.kind = None             # a bot's difficulty (easy|normal|hard), shown by the UI next to its name, never in logs or chat
 		self.spectator = spectator   # watching: no seat, no pid in the game (pids are negative), may chat
 		self.want_play = False       # a spectator who asked for a seat during a game, gets one when the game goes back to the lobby
@@ -187,6 +189,19 @@ class Server:
 	# nobody human is connected any more: the room would stay locked (a game nobody can finish, bots with nobody to play)
 	def _abandoned(self):
 		return not any(s.conn is not None and not s.is_bot for s in self.sessions.values())
+
+	def _drop(self, session):
+		self._remove_session(session)
+		self._ensure_host()
+		self._roster_changed()
+		self._reset_when_abandoned()
+
+	# the time to come back is over
+	def _expire(self, session):
+		session.expiry = None
+		if self.sessions.get(session.pid) is session and session.conn is None:
+			log.info("%s did not come back, their place is released", session.name)
+			self._drop(session)
 
 	# nobody human is left: give them RESET_GRACE seconds to come back with their token, then start over
 	def _reset_when_abandoned(self):
@@ -327,10 +342,13 @@ class Server:
 			return
 
 		if session.spectator or self.game.state == LOBBY:
-			self._remove_session(session)
-			self._ensure_host()
-			self._roster_changed()
-			self._reset_when_abandoned()
+			if session.is_bot:
+				self._drop(session)
+			else:      # keep the place for a while: the token they were given reclaims it
+				self._ensure_host()
+				self._reset_when_abandoned()
+				session.expiry = asyncio.get_running_loop().call_later(SEAT_GRACE, self._expire, session)
+				log.info("%s keeps their place for %ds, their token reclaims it", session.name, SEAT_GRACE)
 			return
 
 		self._ensure_host()
@@ -359,6 +377,9 @@ class Server:
 		# a token the server no longer knows (a spectator's seat is gone the moment they disconnect, a reset room or
 		# a restarted server forgot it) is not an error: the player just joins again by name
 		if session is not None:
+			if session.expiry is not None:
+				session.expiry.cancel()
+				session.expiry = None
 			if session.conn is not None:
 				session.conn.close()
 			session.conn = conn
@@ -718,6 +739,8 @@ class Server:
 	# start / end return an error message, or None on success
 	def cmd_start(self):
 		game = self.game
+		for s in [s for s in self.sessions.values() if s.conn is None and not s.is_bot and game.state == LOBBY]:
+			self._remove_session(s)      # somebody who left the lobby and has not come back does not get a seat in the game
 		if game.state == GAME_OVER:
 			return "Game is over. /exit goes back to the lobby."
 		try:
