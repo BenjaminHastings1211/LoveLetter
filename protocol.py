@@ -12,7 +12,7 @@ client -> server (every command may carry an "id" which is echoed back in the re
 server -> client:
 	{"reply_to":1, "ok":true, ...}                       # answer to a command
 	{"reply_to":2, "ok":false, "error":"..."}
-	{"type":"lobby", "players":[...], "spectators":[names], "colors":{name:"#rrggbb"}, "host":name, "points_to_win":n, "seq":n}           # pushed messages carry a per-connection "seq"
+	{"type":"lobby", "players":[...], "spectators":[names], "colors":{name:"#rrggbb"}, "kinds":{bot name:"easy"|"normal"|"hard"}, "host":name, "points_to_win":n, "seq":n}           # pushed messages carry a per-connection "seq"
 	{"type":"state", "pack":{...}, "phase":..., "public":..., "hand":[...]}   # full sync (join / reconnect / sync)
 	{"type":"round_start", "public":..., "hand":[...]}
 	{"type":"turn", "hand":[...], "public":..., "legal_actions":[...], "timeout":s}

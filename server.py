@@ -88,6 +88,7 @@ class Connection:
 
 class Session:
 	def __init__(self, pid, name, token, is_bot=False, color=None, spectator=False):
+		self.kind = None             # a bot's difficulty (easy|normal|hard), shown by the UI next to its name, never in logs or chat
 		self.spectator = spectator   # watching: no seat, no pid in the game (pids are negative), may chat
 		self.want_play = False       # a spectator who asked for a seat during a game, gets one when the game goes back to the lobby
 		self.pid = pid
@@ -157,6 +158,9 @@ class Server:
 
 	def _colors(self):
 		return {s.name: s.color for s in self.sessions.values()}
+
+	def _kinds(self):
+		return {s.name: s.kind for s in self.sessions.values() if s.kind}
 
 	def _host_name(self):
 		host = self.sessions.get(self.host_pid)
@@ -374,6 +378,8 @@ class Server:
 
 		session = Session(pid, name, secrets.token_hex(16), is_bot=is_bot, color=self._pick_color(), spectator=spectator)
 		session.conn = conn
+		if is_bot:
+			session.kind = getattr(self.bots.get(name), "kind", None)
 		self.sessions[pid] = session
 		self.by_token[session.token] = session
 		if not spectator:
@@ -552,7 +558,7 @@ class Server:
 	def _broadcast_lobby(self):
 		players = [self.game.players_map[pid].name for pid in self.game.players]
 		for s in self.sessions.values():
-			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS, "colors": self._colors(), "host": self._host_name(),
+			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS, "colors": self._colors(), "kinds": self._kinds(), "host": self._host_name(),
 				"points_to_win": self.point_threshold, "spectators": self._spectator_names()})
 
 	def _spectator_names(self):
@@ -569,6 +575,7 @@ class Server:
 			"spectators": self._spectator_names(),
 			"spectator": session.spectator,
 			"colors": self._colors(),
+			"kinds": self._kinds(),
 			"host": self._host_name(),
 			"pace": self.pace,
 			"points_to_win": self.point_threshold,

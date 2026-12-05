@@ -42,6 +42,7 @@ class Client:
 		self.pid = None
 		self.public = None
 		self.colors = {}    # player name -> "#rrggbb"
+		self.kinds = {}     # bot name -> "easy" | "normal" | "hard" (for the UI only)
 		self.host = None    # name of the host
 		self.writer = None
 		self._next_id = 0
@@ -77,6 +78,8 @@ class Client:
 	def _learn(self, msg):
 		if "colors" in msg:
 			self.colors = dict(msg["colors"])
+		if "kinds" in msg:
+			self.kinds = dict(msg["kinds"])
 		if "host" in msg:
 			self.host = msg["host"]
 		if "public" in msg:

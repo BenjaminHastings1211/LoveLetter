@@ -54,6 +54,7 @@ FLOW = "#9fb3c8"      # game flow lines in the log (chat stays plain white)
 TABLE = "#16603f"
 SEAT = "#124d33"
 SEAT_OUT = "#0d2f20"
+PLATE = "#0c2a1b"      # a seat's name plate
 SEAT_HOVER = "#1a6a45"   # a mat under the pointer, a little lighter than SEAT
 
 SIDEBAR_W = 340
@@ -197,6 +198,7 @@ class App:
 		self._had_bubbles = False
 		self.fast = queue.Queue()  # things shown at once, not held back by animations (chat bubbles)
 		self.bubbles = {}          # seat key -> {"lines", "t0", "dur"}, one per player, the newest message wins
+		self.plate_font = tkfont.Font(root=root, family="Helvetica", size=12, weight="bold")
 		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=bubbles.FONT_SIZE)
 		self.pending_card = None   # the card lifted but not played yet: click the dotted spot on your pile / top of your mat to play it
 		self.selected_card = None  # a card has been played (to the pile, on this screen only) and its target / guess is being picked
@@ -551,6 +553,36 @@ class App:
 			self.img_cache[k] = ImageTk.PhotoImage(src.resize((max(1, round(src.width * scale)), max(1, round(src.height * scale))), Image.LANCZOS))
 		return self.img_cache[k]
 
+	def _draw_plate(self, L, pid, alive):
+		"""A seat's name plate: an accent bar in the player's colour, the name over a small second row (a bot's
+		difficulty, "You" or "Human", OUT), and the points big on the right. Returns its canvas items."""
+		c, t = self.canvas, self.table
+		px, py = L.plate_xy(pid)
+		half, hh = L.PLATE_HALF, 19
+		x0, x1, y0, y1 = px - half, px + half, py - hh, py + hh
+		color = t.colors.get(pid) or FG
+		items = [bubbles._round_rect(c, x0, y0, x1, y1, 8, fill=PLATE, outline=bubbles.mix(PLATE, color, 0.35)),
+			bubbles._round_rect(c, x0 + 3, y0 + 4, x0 + 7, y1 - 4, 2, fill=color, outline="")]
+		name = t.names[pid]
+		show_points = not t.in_lobby
+		room = (x1 - 8 - (46 if show_points else 0)) - (x0 + 14)
+		if self.plate_font.measure(name) > room:
+			while len(name) > 1 and self.plate_font.measure(name + "…") > room:
+				name = name[:-1]
+			name += "…"
+		kind = self.client.kinds.get(t.names[pid])
+		second = [kind or ("You" if pid == t.me else "Human")]
+		if not alive:
+			second.append("OUT")
+		items.append(c.create_text(x0 + 14, py - 8, text=name, anchor="w", fill=color, font=self.plate_font))
+		items.append(c.create_text(x0 + 14, py + 9, text=" · ".join(second), anchor="w", fill=BAD if not alive else MUTED, font=("Helvetica", 9)))
+		if show_points:
+			pts = t.shown_points.get(pid, 0)
+			items.append(c.create_line(x1 - 44, y0 + 6, x1 - 44, y1 - 6, fill=bubbles.mix(PLATE, color, 0.35)))
+			items.append(c.create_text(x1 - 24, py - 4, text=str(pts), fill=ACCENT, font=("Helvetica", 18, "bold")))
+			items.append(c.create_text(x1 - 24, py + 12, text="pt" if pts == 1 else "pts", fill=MUTED, font=("Helvetica", 8)))
+		return items
+
 	def _draw_board(self, L):
 		"""The scoreboard, bottom right: every player and their score. It shows shown_points, which only goes up
 		when a "+1" has arrived, so the number changes the moment the point lands."""
@@ -647,17 +679,7 @@ class App:
 					c.tag_bind(img, "<Leave>", lambda e: c.configure(cursor=""))
 
 			# name plate, on the outer side of the hand
-			tags = []
-			if not alive:
-				tags.append("OUT")
-			label = "%s%s" % (t.names[pid], " (you)" if pid == me else "")
-			if not t.in_lobby:
-				label += "  (%d pts)" % t.shown_points.get(pid, 0)
-			if tags:
-				label += "\n" + ", ".join(tags)
-			px, py = L.plate_xy(pid)
-			txt = c.create_text(px, py, text=label, fill=t.colors.get(pid) or FG, font=("Helvetica", 12, "bold"), justify="center")
-			items.append(txt)
+			items += self._draw_plate(L, pid, alive)
 
 			# discards: oldest at the back, each newer card offset on top
 			disc = t.discards.get(pid, [])
