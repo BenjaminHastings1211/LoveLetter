@@ -8,6 +8,7 @@ class Player:
 		self.points = 0
 		self.hand = []
 		self.cards_in_hand = 0
+		self.type = type
 
 	def round_init(self):
 		self.cards_in_hand = 0

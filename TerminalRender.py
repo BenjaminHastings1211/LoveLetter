@@ -71,7 +71,6 @@ def render_board(
         info_line = (
             f"{arrow} {name:<14} "
             f"Pts:{pts:<2}  "
-            f"Alive:{'Y' if alive else 'N'}  "
             f"{status}"
         )
 

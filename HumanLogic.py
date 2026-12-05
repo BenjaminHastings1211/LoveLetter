@@ -16,6 +16,7 @@ def parse_input(options):
 class Human(Player):
 	def __init__(self, *args, **kwargs):
 		super().__init__(*args, **kwargs)
+		self.type = "Human"
 
 	# this picks a card and actually consumes it, triggering the action
 	def choose_card(self, game_state):
@@ -50,6 +51,49 @@ class Human(Player):
 		return card_idx + 1
 
 	def process_event(self, game_state, event):
-		if event.pid == self.id and event.revealed_value is not None:
-			print("%s has %s"%(game_state.names[event.target_pid],CARD_NAMES[event.revealed_value]))
-			input()
+		if event.card_value == 1:
+			if event.target_pid is None:
+				print("%s played %s on nobody"%(game_state.names[event.pid],CARD_NAMES[1]))
+			else:
+				print("%s played %s on %s and guessed %s, he was %s"%(game_state.names[event.pid],CARD_NAMES[1], game_state.names[event.target_pid], CARD_NAMES[event.guessed_value], "RIGHT" if event.guess_correct else "WRONG"))
+
+		elif event.card_value == 2:
+			if event.target_pid is None:
+				print("%s played %s on nobody"%(game_state.names[event.pid],CARD_NAMES[2]))
+			else:
+				if event.revealed_value:
+					print("%s revealed that %s has %s"%(CARD_NAMES[2], game_state.names[event.target_pid], CARD_NAMES[event.revealed_value]))
+				else:
+					print("%s played %s on %s"%(game_state.names[event.pid], CARD_NAMES[2], game_state.names[event.target_pid]))
+
+		elif event.card_value == 3:
+			if event.target_pid is None:
+				print("%s played %s on nobody"%(game_state.names[event.pid],CARD_NAMES[3]))
+			else:
+				if event.discard_by is None:
+					print("%s played %s on %s, it was a tie"%(game_state.names[event.pid], CARD_NAMES[3], game_state.names[event.target_pid]))
+				else:
+					print("%s played %s on %s, %s lost and discarded %s"%(game_state.names[event.pid], CARD_NAMES[3], game_state.names[event.target_pid],game_state.names[event.discard_by], CARD_NAMES[event.discard]))
+
+		elif event.card_value == 4:
+			print("%s played %s"%(game_state.names[event.pid], CARD_NAMES[4]))
+
+		elif event.card_value == 5:
+			if event.target_pid is None:
+				print("%s played %s on nobody"%(game_state.names[event.pid],CARD_NAMES[5]))
+			else:
+				print("%s played %s on %s, forcing %s to discard %s"%(game_state.names[event.pid], CARD_NAMES[5],game_state.names[event.target_pid],game_state.names[event.discard_by], CARD_NAMES[event.discard]))
+
+		elif event.card_value == 6:
+			if event.target_pid is None:
+				print("%s played %s on nobody"%(game_state.names[event.pid],CARD_NAMES[6]))
+			else:
+				print("%s played %s and swapped hands with %s"%(game_state.names[event.pid], CARD_NAMES[6], game_state.names[event.target_pid]))
+
+		elif event.card_value == 7:
+			print("%s played %s"%(game_state.names[event.pid], CARD_NAMES[7]))
+
+		elif event.card_value == 8:
+			print("%s discarded %s and lost"%(game_state.names[event.pid], CARD_NAMES[event.discard]))
+
+		input()

@@ -203,16 +203,14 @@ class GameController:
 
 		player.deal_card(self.deck.draw())
 
-		for p in self.players_map.values():
-			if self.public_state.alive[p.id]:
-				print(p.name, p.hand)
 
 		self.public_state.update_turn(self.turn_index, len(self.deck))
 
 
 
-		os.system('clear')
-		print_board(self.public_state, viewer_pid=current_pid, viewer_hand=player.hand)
+		# os.system('clear')
+		if (player.type == "Human"):
+			print_board(self.public_state, viewer_pid=current_pid, viewer_hand=player.hand)
 
 		player.choose_card(self.public_state)
 
@@ -233,21 +231,23 @@ class GameController:
 					break
 		else:
 			# win by highest card
+			print("out of cards, tie breaker")
 			pid_and_card = []
 			best_card_value = 0
 			for pid, is_alive in self.public_state.alive.items():
 				if is_alive:
 					hand = self.players_map[pid].hand
-					if hand:
+					if self.players_map[pid].cards_in_hand:
+						print(pid, "has a cards")
 						card_value = hand.pop()
 						best_card_value = max(best_card_value, card_value.value)
-						pid_and_card.append((pid, card_value))
+						pid_and_card.append((pid, card_value.value))
 
 			tied_pid = []
 			for pid, hand in pid_and_card:
 				if best_card_value == hand:
 					tied_pid.append(pid)
-
+			print("%d players tied on cards in hand"%len(tied_pid))
 			if len(tied_pid) == 1:
 				winners.append(tied_pid[0])
 			else:
@@ -257,7 +257,7 @@ class GameController:
 				for pid in tied_pid:
 					card_sum = 0
 					for card in self.public_state.discards_by_player[pid]:
-						card_sum += card.value
+						card_sum += card
 					best_sum = max(card_sum, best_sum)
 					sums.append((pid, card_sum))
 
@@ -265,7 +265,7 @@ class GameController:
 				for pid, card_sum in sums:
 					if card_sum == best_sum:
 						tied_pid.append(pid)
-
+				print("%d players tied on discard sum"%len(tied_pid))
 				if len(tied_pid) == 1:
 					winners.append(tied_pid[0])
 
@@ -276,6 +276,7 @@ class GameController:
 
 		# give all winners points
 		for winner_pid in winners:
+			print("%s Won the round!"%self.public_state.names[winner_pid])
 			self.players_map[winner_pid].points += 1
 			self.public_state.points[winner_pid] = self.players_map[winner_pid] 
 
@@ -298,7 +299,6 @@ class GameController:
 	'''
 
 	def resolve_card_action(self, pid, card_value):
-		print("Playing %s"%CARD_NAMES[card_value])
 		# add to discard
 		event = Event()
 		event.pid = pid
@@ -423,10 +423,12 @@ class GameController:
 			return True
 
 		target_value = self.players_map[target_id].hand[0].value
+		self.players_map[target_id].cards_in_hand -= 1
 		self.players_map[target_id].hand.pop()
 
 		event.discard = target_value
 		event.discard_by = target_id
+		event.target_pid = target_id
 
 		self.public_state.discard_pile.append(target_value)
 		self.public_state.discards_by_player[target_id].append(target_value)
@@ -474,13 +476,20 @@ if __name__ == '__main__':
 	game = GameController(7);
 
 	p1 = game.add_player("Ben", HUMAN)
-	p2 = game.add_player("Ryan", HUMAN)
-	p3 = game.add_player("Bob", HUMAN)
-	game.add_player("BOT", AGENT)
+	p2 = game.add_player("Holdcraft", HUMAN)
+	# # p2 = game.add_player("Ryan", HUMAN)
+	# # p3 = game.add_player("Bob", HUMAN)
+	# game.add_player("Ryan", AGENT)
+	# game.add_player("Holdcraft", AGENT)
+	# game.add_player("Mitch", AGENT)
 
-	game.round_begin()
-	is_over = False
-	while not is_over:
-		is_over = game.handle_next_turn()
-	game.round_end()
+	has_winner = False
+	while not has_winner:
+		os.system('clear')
+		game.round_begin()
+		is_over = False
+		while not is_over:
+			is_over = game.handle_next_turn()
+		has_winner = game.round_end()
+		input()
 
