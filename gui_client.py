@@ -96,6 +96,12 @@ class GuiClient(Client):
 			self.ui.post(self.ui.log_chat, msg["name"], msg["color"], msg["text"])
 			self.ui.post_now(self.ui.chat_bubble, msg["pid"], msg["name"], msg["text"])   # not held back by animations
 
+		elif kind == "clock":
+			self.ui.post(self.ui.set_clock, msg["pid"], time.monotonic() + msg["seconds"])      # counted from now, not from when the animations in front of it are over
+
+		elif kind == "host":
+			self.ui.post(self.ui.redraw)       # the host changed (the deal button is theirs)
+
 		elif kind == "presence":
 			self.ui.post(self.ui.redraw)       # a player dropped or came back, their plate changes
 
@@ -192,6 +198,8 @@ class App:
 		self.turn_deadline = None
 		self.pending = None      # actions still compatible with the choices made so far
 		self.closing = False
+		self.clock = None          # (pid, deadline): whose turn is counting down, shown on their mat
+		self._clock_shown = None
 		self.fail = None           # why joining failed, printed to the terminal when the window never opened
 		self.joined_ok = False     # the server took us in, so there is a token worth printing when the window closes
 
@@ -470,6 +478,7 @@ class App:
 		self.chat_bubble(msg["pid"], msg["name"], msg["text"])
 
 	def play_event(self, public, hand, pid, event, text, say=None):
+		self.clock = None          # that turn is over, the next one's clock follows
 		self.submitted = None      # the server accepted whatever we sent
 		# my own play was already shown going to the pile (the preview), so its first flight is skipped. If the
 		# server played something else for me (the turn timed out), put the previewed card back at once.
@@ -714,6 +723,13 @@ class App:
 			mx0, my0, mx1, my1 = L.mat(pid)
 			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=(SEAT_HOVER if (target_cb and pid == self.hover) else SEAT) if alive else SEAT_OUT, outline=outline, width=width)
 			c.tag_lower(bg)
+			if self.clock and self.clock[0] == pid and not t.in_lobby and not t.showdown:
+				# the turn's seconds, on the edge of the mat opposite the name plate, left corner (the right one is for chat bubbles)
+				left = self._clock_left()
+				self._clock_shown = left
+				cx, cy = mx0 + 26, (my0 - pad) if pid in L.plate_below else (my1 + pad)
+				bubbles._round_rect(c, cx - 22, cy - 11, cx + 22, cy + 11, 9, fill=PLATE, outline=ACCENT)
+				c.create_text(cx, cy, text="%ds" % left, fill=ACCENT, font=("Helvetica", 13, "bold"))
 			if target_cb:
 				for it in items + [bg]:
 					c.tag_bind(it, "<Button-1>", lambda e, cb=target_cb: cb())
@@ -771,6 +787,7 @@ class App:
 
 
 	def end_round(self, text, game_over):
+		self.clock = None
 		self.clear_turn()
 		for line in text.splitlines():
 			self.log(line, "good")
@@ -835,9 +852,19 @@ class App:
 		self._clear_choices()
 		self.redraw()
 
+	def set_clock(self, pid, deadline):
+		self.clock = (pid, deadline)
+		self._clock_shown = None
+		self.redraw()
+
+	def _clock_left(self):
+		return max(0, int(self.clock[1] - time.monotonic())) if self.clock else None
+
 	def _tick(self):
 		if self.turn_deadline is not None:
-			self.status.configure(text="Your turn!  (%ds)" % max(0, int(self.turn_deadline - time.monotonic())))
+			self.status.configure(text="Your turn!")
+		if self.clock and self._clock_left() != self._clock_shown:     # the seconds on the mat changed
+			self.redraw()
 
 	def _clear_choices(self):
 		for w in self.choices.winfo_children():

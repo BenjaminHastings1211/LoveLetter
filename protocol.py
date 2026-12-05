@@ -22,6 +22,8 @@ server -> client:
 	{"type":"pace", "pace":"fast"|"normal"|"slow"}       # animation speed everyone should use (also in "state"), set by the host's /pace
 	{"type":"pack", "pack":{...}}                        # the host switched card pack (/pack <name>, between rounds only); same "pack" object as in "state"
 	{"type":"notice", "text":s}                          # server message (host changed, game ended, ...)
+	{"type":"clock", "pid":n, "seconds":s}              # sent to everybody at the start of a turn (and on a resync): pid has s seconds left to move
+	{"type":"host", "host":name}                         # the host appointed someone else with /host <name>
 	{"type":"timeout"}                                   # you ran out of time, a move was played for you
 
 Hands are lists of {value, name} cards; the server also sends the card_names table. Every message is built per recipient, so nothing

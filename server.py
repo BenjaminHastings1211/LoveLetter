@@ -3,7 +3,7 @@ Love Letter server. One game room, one TCP connection per player (see protocol.p
 
 Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
 Console:  type commands in this terminal:  start | end | bot add n [kind] | bot remove n [kind] | players | help | quit
-Host:     the first human to join; sends /start, /exit, /pace, /pack, /points, /bot as chat; everyone has /watch, /play, /help (commands are never shown to other players)
+Host:     the first human to join; sends /start, /exit, /host, /pace, /pack, /points, /bot as chat; everyone has /watch, /play, /help (commands are never shown to other players)
 Bots:     `bot add n [easy|normal|hard]` spawns n bot.py processes that connect to this server like any client (2s delay)
 
 The server is authoritative: clients only ever send a requested action, the
@@ -163,6 +163,12 @@ class Server:
 
 	def _colors(self):
 		return {s.name: s.color for s in self.sessions.values()}
+
+	# everybody sees whose turn it is running out: the GUI shows the seconds on that player's mat
+	def _push_clock(self, pid, remaining, only=None):
+		message = {"type": "clock", "pid": pid, "seconds": int(remaining)}
+		for s in ([only] if only else list(self.sessions.values())):
+			s.push(message)
 
 	def _disconnected(self):
 		return [s.name for s in self.sessions.values() if s.conn is None and not s.is_bot and not s.spectator]
@@ -476,7 +482,7 @@ class Server:
 		everyone = {"/help": lambda: self._cmd_help(session), "/watch": lambda: self._cmd_watch(session), "/play": lambda: self._cmd_sit(session)}
 		host_only = {"/start": lambda: self.cmd_start(), "/exit": lambda: self.cmd_end(),
 			"/pace": lambda: self._cmd_pace(args), "/pack": lambda: self._cmd_pack(args),
-			"/points": lambda: self._cmd_points(args), "/bot": lambda: self.cmd_bot(args)}
+			"/points": lambda: self._cmd_points(args), "/bot": lambda: self.cmd_bot(args), "/host": lambda: self._cmd_host(session, args)}
 		handler = everyone.get(command) or host_only.get(command)
 		if handler is None:
 			conn.reply(req_id, False, error="unknown command %s (try /help)" % command)
@@ -489,6 +495,27 @@ class Server:
 			else:
 				conn.reply(req_id)
 				log.info("%s used %s", session.name, command)
+
+	# /host <name>: hand the host role to another human (a spectator is fine, a bot is not)
+	def _cmd_host(self, session, args):
+		if not args:
+			return "usage: /host <name>"
+		name = " ".join(args)
+		wanted = next((s for s in self.sessions.values() if s.name.lower() == name.lower()), None)
+		if wanted is None:
+			return "nobody called %r is here" % name
+		if wanted.is_bot:
+			return "%s is a bot, the host has to be a human" % wanted.name
+		if wanted is session:
+			return "you are already the host"
+		if wanted.conn is None:
+			return "%s is not connected right now" % wanted.name
+		self.host_pid = wanted.pid
+		self._notice("%s made %s the host" % (session.name, wanted.name))
+		log.info("%s is now the host (appointed by %s)", wanted.name, session.name)
+		for s in self.sessions.values():
+			s.push({"type": "host", "host": wanted.name})
+		self._roster_changed()
 
 	# /watch: give up the seat and watch, in the lobby only (leaving a game would break the round)
 	def _cmd_watch(self, session):
@@ -581,6 +608,7 @@ class Server:
 		lines = ["Commands:", "/watch - sit out and watch the game (in the lobby)", "/play - take a seat (during a game: when it is back in the lobby)", "/help - show this list"]
 		if session.pid == self.host_pid:
 			lines += ["Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby",
+				"/host <name> - make another human (a spectator is fine) the host",
 				"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace,
 				"/pack [name] - list the card packs, or switch to one between rounds (now: %s)" % PACK["id"],
 				"/points <n> - points needed to win, %d-%d, in the lobby only (now: %d)" % (MIN_POINTS, MAX_POINTS, self.point_threshold),
@@ -643,6 +671,8 @@ class Server:
 
 		if game.state == PLAYING and game.current_pid == session.pid:
 			self._start_turn_io(fresh=False)  # resend the turn, with the time that is left
+		elif game.state == PLAYING and self._deadline is not None:
+			self._push_clock(game.current_pid, max(1.0, self._deadline - asyncio.get_running_loop().time()), only=session)
 
 	def _log_events(self, events):
 		names = self.game.public_state.names
@@ -738,6 +768,7 @@ class Server:
 		remaining = max(1.0, self._deadline - now)
 		if session.conn is not None:
 			session.push(proto.turn_message(self.game.view_for(pid), int(remaining)))
+		self._push_clock(pid, remaining)
 		self._timer = loop.call_later(remaining, self._on_timeout, pid, serial)
 
 	def _turn_is_current(self, pid, serial):
