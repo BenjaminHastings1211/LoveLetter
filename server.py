@@ -22,7 +22,7 @@ import subprocess
 import sys
 
 import protocol as proto
-from Deck import load_pack, list_packs, DEFAULT_PACK, PACK
+from Deck import load_pack, list_packs, DEFAULT_PACK, PACK, card_name
 from GameController import (
 	GameController, GameError, HUMAN, AGENT, LOBBY, PLAYING, ROUND_OVER, GAME_OVER, MAX_PLAYERS,
 )
@@ -479,6 +479,10 @@ class Server:
 		self._log_events(events)
 		public = proto.public_to_dict(self.game.public_state)
 
+		for event in events:    # a Guard accusation is said out loud, in chat, as the player who made it
+			if event.card_value == 1 and event.target_pid is not None and event.guessed_value is not None:
+				self._say(event.pid, "I think %s has %s" % (self.game.public_state.names[event.target_pid], card_name(event.guessed_value)))
+
 		for s in self.sessions.values():
 			for event in events:
 				s.push({
@@ -493,6 +497,13 @@ class Server:
 		else:
 			self._log_turn()
 			self._start_turn_io()
+
+	# a chat line from a player that the server writes for them
+	def _say(self, pid, text):
+		speaker = self.sessions[pid]
+		log.info("%s: %s", speaker.name, text)
+		for s in self.sessions.values():
+			s.push({"type": "chat", "pid": pid, "name": speaker.name, "color": speaker.color, "text": text})
 
 	def _announce_round_over(self, public):
 		game = self.game

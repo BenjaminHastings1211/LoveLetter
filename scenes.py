@@ -340,6 +340,43 @@ class Scenes:
 			return Seq(*steps)
 		return Lazy(build)
 
+	def accuse(self, ev):
+		"""Guard: the accused player's card rises over their own mat with a ? on it, a suspenseful pause, and then
+		the guess is judged. Right: the card turns over and goes to their discard pile. Wrong: a red X lands on it
+		and it goes back to their hand."""
+		target = ev.target_pid
+
+		def build():
+			t, L = self.t, self.layout()
+			hand = t.hands.get(target) or []
+			if not hand:
+				return Wait(0)
+			key = hand.pop()
+			t.shift[target].dx = 0.0
+			x, y = L.hand_xy(target, 0, 1)
+			s = Sprite(key, x, y, L.hand_h(target))
+			up_h = L.card_h * 1.15
+			steps = [Call(lambda: self.sprites.append(s)),
+				self.move(s, key, L.above_mat(target, up_h), up_h),
+				Call(lambda: setattr(s, "badge", "accuse")), Wait(1.4)]
+
+			if ev.guess_correct:
+				value = ev.guessed_value
+
+				def land():
+					self.sprites.remove(s)
+					t.discards[target].append(value)
+				steps += [Call(lambda: setattr(s, "badge", None)), self.flip(s, value, 0.4), Wait(0.7),
+					Lazy(lambda: self.move(s, value, L.disc_xy(target, len(t.discards[target])), L.card_h)), Call(land)]
+			else:
+				def back():
+					self.sprites.remove(s)
+					hand.append(key)
+				steps += [Call(lambda: setattr(s, "badge", "wrong")), Wait(1.1), Call(lambda: setattr(s, "badge", None)),
+					self.move(s, key, L.hand_xy(target, 0, 1), L.hand_h(target)), Call(back)]
+			return Seq(*steps)
+		return Lazy(build)
+
 	def showdown(self, result, public, hand, me):
 		"""The round is over. In seat order each remaining card grows over its owner's seat and turns face up, then the
 		losing cards go to their piles, the winner's grows, stays in the middle a while and goes to its pile too."""
@@ -493,7 +530,9 @@ class Scenes:
 		# a Baron that leaves one player standing ends the round: its winner's card is not sent home, the showdown
 		# that follows carries on with it
 		ends_round = ev.card_value == 3 and ev.discard_by is not None and public.players_remaining <= 1
-		if ev.card_value == 3 and ev.target_pid is not None:
+		if ev.card_value == 1 and ev.target_pid is not None and ev.guessed_value is not None:
+			steps += [Wait(PAUSE), self.accuse(ev)]      # also puts a correctly guessed card on its owner's pile
+		elif ev.card_value == 3 and ev.target_pid is not None:
 			steps += [Wait(PAUSE), self.compare(ev.pid, ev.target_pid, ev, park=ends_round)]    # also puts the loser on their pile
 		elif ev.discard_by is not None and ev.discard is not None:
 			steps += [Wait(PAUSE), self.to_discard(ev.discard_by, ev.discard)]

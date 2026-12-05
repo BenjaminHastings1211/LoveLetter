@@ -2,6 +2,8 @@
 	"name": "Love Letter",
 	"back": "back.jpg",
 	"shield": "shield.png",
+	"accuse": "accuse.png",
+	"wrong": "wrong.png",
 	"cards": {
 		"1": {
 			"name": "Guard",

@@ -250,6 +250,7 @@ class Sprite:
 	"""A card that is moving around on top of the table. ws is the width scale, used for flips."""
 	def __init__(self, key, x, y, h):
 		self.key, self.x, self.y, self.h, self.ws = key, x, y, h, 1.0
+		self.badge = None     # "accuse" (a ?) or "wrong" (an X) drawn over the card, None for nothing
 
 
 class TextSprite:

@@ -17,7 +17,7 @@ import tkinter as tk
 from tkinter import simpledialog, messagebox
 from tkinter import font as tkfont
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 import bubbles
 import protocol as proto
@@ -38,6 +38,7 @@ PACE_SPEED = {"fast": 2.2, "normal": 1.4, "slow": 1.0}   # "slow" is the speed t
 
 SHIELD_OPACITY = 0.88   # how solid the protection shield is drawn
 SHIELD_SIZE = 1.25     # its size, in card heights
+BADGE_SIZE = 0.75      # the ? / X laid on an accused card, as a share of the card height
 
 FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
 
@@ -503,14 +504,25 @@ class App:
 	def shield_img(self, size):
 		"""The shield shown over a protected player's mat, `size` px square. Keeps its transparency, and is a little
 		see-through so the cards under it can still be made out."""
+		return self.art_img("shield", size, SHIELD_OPACITY)
+
+	def art_img(self, key, size, opacity=1.0):
+		"""A pack's non-card picture (shield, accuse, wrong) fitted into a `size` px square, keeping its transparency."""
 		size = max(2, int(round(size / 2)) * 2)
-		k = ("shield", size)
+		k = (key, size)
 		if k not in self.img_cache:
-			if "shield" not in self.img_src:
-				src = Image.open(card_image_path("shield")).convert("RGBA")
-				src.putalpha(src.getchannel("A").point(lambda a: int(a * SHIELD_OPACITY)))
-				self.img_src["shield"] = src
-			src = self.img_src["shield"]
+			if key not in self.img_src:
+				raw = Image.open(card_image_path(key))
+				src = raw.convert("RGBA")
+				if "A" not in raw.getbands():
+					# a JPG has no transparency: its background is solid, find it from the corners and make it clear
+					# (a flood fill, so white inside the picture stays)
+					for corner in ((0, 0), (src.width - 1, 0), (0, src.height - 1), (src.width - 1, src.height - 1)):
+						ImageDraw.floodfill(src, corner, (0, 0, 0, 0), thresh=60)
+				if opacity < 1.0:
+					src.putalpha(src.getchannel("A").point(lambda a: int(a * opacity)))
+				self.img_src[key] = src
+			src = self.img_src[key]
 			side = max(src.size)
 			scale = size / side
 			self.img_cache[k] = ImageTk.PhotoImage(src.resize((max(1, round(src.width * scale)), max(1, round(src.height * scale))), Image.LANCZOS))
@@ -686,6 +698,8 @@ class App:
 				c.create_text(sp.x, sp.y, text=sp.text, fill=sp.color, font=("Helvetica", size, "bold"))
 			else:
 				c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
+				if sp.badge:     # the ? or X laid on the card
+					c.create_image(sp.x, sp.y, image=self.art_img(sp.badge, sp.h * BADGE_SIZE))
 
 		# a protected player's mat wears a shield, above everything else on the table
 		for pid in L.ids:
