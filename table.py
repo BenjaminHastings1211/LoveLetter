@@ -110,20 +110,31 @@ class Table:
 
 
 class Layout:
+	PLATE_HALF = 70      # half the width reserved for a seat's name plate
 	def __init__(self, W, H, ids, me):
 		self.W, self.H, self.ids, self.me = W, H, ids, me
 		n = len(ids)
-		# every card on the table is the same size: hands (mine too), discard stacks, the deck, the set-aside pile
-		self.card_h = max(70, min(220, H * 0.17))
+		# the right edge is kept for the deck (middle), the set-aside pile (top) and the scoreboard (bottom)
+		self.side = 210
+		table_w = W - self.side
+
+		# Every card on the table is the same size: hands (mine too), discard stacks, the deck, the set-aside pile.
+		# The size follows the window so mats never meet. A mat reaches from its hand to the far end of its discard
+		# pile, which sits halfway to the middle, so the piles of two neighbours get close:
+		#   rows:     gap = H - 4 * card_h - 160       (needs to stay above ~40 with the mats' padding)
+		#   columns:  gap = rx - 2.36 * card_w         with rx at most half the table less the half width of a seat
+		#             (a hand, or the name plate when that is wider), so card_w <= (table_w / 2 - 54) / 3.44, or with
+		#             the plate the wider one: card_w <= (table_w / 2 - 124) / 2.36
+		card_h = min(H * 0.17, (H - 200) / 4)
+		if n > 2:
+			card_h = min(card_h, min((table_w / 2 - 54) / 3.44, (table_w / 2 - 124) / 2.36) * CARD_ASPECT)
+		self.card_h = max(50, min(220, card_h))
 		self.my_h = self.disc_h = self.back_h = self.pile_h = self.card_h
 		self.disc_w = self.card_w = self.card_h / CARD_ASPECT
 
 		# top and bottom seats keep room for their name plates, the rest of the table is spread between them
 		top = self.back_h / 2 + 64
 		bottom = H - (self.my_h / 2 + 64)
-		# the right edge is kept for the deck (middle) and the set-aside pile (top), the players share the rest
-		self.side = max(max(self.disc_w, self.pile_h / CARD_ASPECT) + 44, 210)   # wide enough for the scoreboard
-		table_w = W - self.side
 		self.cx, self.cy = table_w / 2, (top + bottom) / 2
 		rx, ry = table_w * 0.38, (bottom - top) / 2
 		# The seats form a square (2 x 2), filled clockwise: you bottom left, the 1st other player above you,
@@ -132,7 +143,7 @@ class Layout:
 			slots = [(0.0, 1.0), (0.0, -1.0)]
 		else:
 			slots = [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0)]
-			rx = table_w * 0.33
+			rx = min(table_w * 0.36, table_w / 2 - max(1.08 * self.card_w, self.PLATE_HALF) - 14)    # as far apart as the window allows
 		self.seat = {}
 		self.aim = {}            # where a seat's discards and big cards head for: the middle of the table
 		self.plate_below = set() # seats on the bottom row put the name plate under the hand
@@ -179,7 +190,7 @@ class Layout:
 		xs = [self.hand_xy(pid, 0, 2)[0] - w / 2, self.hand_xy(pid, 1, 2)[0] + w / 2,
 			self.disc_xy(pid, 0)[0] - w / 2, self.disc_xy(pid, self.DISC_SLOTS - 1)[0] + w / 2]
 		px, py = self.plate_xy(pid)
-		xs += [px - 70, px + 70]
+		xs += [px - self.PLATE_HALF, px + self.PLATE_HALF]
 		dy = self.disc_center(pid)[1]
 		ys = [sy - h / 2 - 12, sy + h / 2, dy - h / 2, dy + h / 2, py - 19, py + 19]
 		return min(xs), min(ys), max(xs), max(ys)
