@@ -19,12 +19,15 @@ from tkinter import simpledialog, messagebox
 from PIL import Image, ImageTk
 
 import protocol as proto
+from anim import Animator
 from client import Client
+from scenes import Scenes
+from table import Table, Layout, CARD_ASPECT
 from Deck import CARD_NAMES
 from HumanLogic import describe_event
 from TerminalRender import describe_round_result, card_to_str
 
-POLL_MS = 50
+FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
 
 BG = "#1e2a38"
 PANEL = "#2b3b4e"
@@ -38,7 +41,6 @@ SEAT = "#124d33"
 SEAT_OUT = "#0d2f20"
 
 MEDIA = Path(__file__).parent / "media" / "cards"
-CARD_ASPECT = 178 / 126      # sprite height / width
 SIDEBAR_W = 340
 
 
@@ -73,13 +75,13 @@ class GuiClient(Client):
 		elif kind == "round_start":
 			self._update(msg)
 			self.ui.post(self.ui.log, "=== New round ===", "head")
-			self.ui.post(self.ui.show_board, self.public, self.hand, self.pid)
+			self.ui.post(self.ui.start_round, self.public, self.hand, self.pid)
 
 		elif kind == "event":
 			self._update(msg)
-			text = describe_event(self.public.names, proto.event_from_dict(msg["event"]))
-			self.ui.post(self.ui.log, text)
-			self.ui.post(self.ui.show_board, self.public, self.hand, self.pid)
+			event = proto.event_from_dict(msg["event"])
+			text = describe_event(self.public.names, event)
+			self.ui.post(self.ui.play_event, self.public, self.hand, self.pid, event, text)
 
 		elif kind == "turn":
 			view = proto.view_from_turn_message(self.pid, msg)
@@ -108,7 +110,7 @@ class GuiClient(Client):
 			self.token = msg["token"]
 			self.ui.post(self.ui.joined, msg["name"], self.token)
 		elif not msg["ok"]:
-			self.ui.post(self.ui.log, "! %s" % msg["error"], "bad")
+			self.ui.post(self.ui.play_rejected, msg["error"])
 
 	def play(self, action):
 		# called from the Tk thread, the socket belongs to the asyncio thread
@@ -137,7 +139,12 @@ class App:
 		self.pending = None      # actions still compatible with the choices made so far
 		self.closing = False
 
-		self.board = None          # (public, hand, pid) of the last state, the table is redrawn from it
+		self.table = Table()       # what is on the table right now, the canvas is drawn from it
+		self.sprites = []          # cards in the air
+		self.animator = Animator()
+		self.scenes = Scenes(self.table, self.sprites, self.layout, self.show_board)
+		self.submitted = None      # (view, deadline) of a move sent to the server and not confirmed yet
+		self._was_busy = False
 		self.selectable = None     # hand indexes that can be clicked right now
 		self.target_choices = None # pid -> callback while a target is being picked
 		self.img_src = {}
@@ -178,7 +185,7 @@ class App:
 
 		self.client = GuiClient(name, token, self)
 		threading.Thread(target=self.client.run_forever, args=(host, port), daemon=True).start()
-		root.after(POLL_MS, self.drain)
+		root.after(FRAME_MS, self.drain)
 
 	# ------------------------------------------------------------ plumbing
 
@@ -186,15 +193,20 @@ class App:
 		self.queue.put((fn, args))
 
 	def drain(self):
+		self.animator.update(time.monotonic())
+		# server messages are shown in order, the next one waits until the animation playing now is over
 		try:
-			while True:
+			while not self.animator.busy:
 				fn, args = self.queue.get_nowait()
 				fn(*args)
 		except queue.Empty:
 			pass
+		if self.animator.busy or self._was_busy:
+			self.redraw()
+		self._was_busy = self.animator.busy
 		self._tick()
 		if not self.closing:
-			self.root.after(POLL_MS, self.drain)
+			self.root.after(FRAME_MS, self.drain)
 
 	def close(self):
 		self.closing = True
@@ -219,82 +231,84 @@ class App:
 		self.log("Lobby: %s" % ", ".join(players))
 
 	def show_board(self, public, hand, pid):
+		# snap the table to the real state
 		self.info.configure(text="Cards remaining: %d   Players in round: %d" % (public.cards_remaining, public.players_remaining))
 		if public.turn_player_id is not None and self.view is None:
 			who = "your" if public.turn_player_id == pid else "%s's" % public.names[public.turn_player_id]
 			self.status.configure(text="It's %s turn" % who)
-		self.board = (public, hand, pid)
+		self.table.sync(public, hand, pid)
 		self.redraw()
+
+	def start_round(self, public, hand, pid):
+		self.animator.run(self.scenes.deal(public, hand, pid))
+
+	def play_event(self, public, hand, pid, event, text):
+		self.submitted = None      # the server accepted whatever we sent
+		self.log(text)
+		if event.pid not in self.table.hands:    # joined mid game, nothing on the table to animate from
+			return self.show_board(public, hand, pid)
+		self.animator.run(self.scenes.play(event, public, hand, pid))
+
+	def play_rejected(self, error):
+		self.log("! %s" % error, "bad")
+		if self.submitted:     # the server did not take the move, let the player choose again
+			view, deadline = self.submitted
+			self.submitted = None
+			if deadline - time.monotonic() > 0:
+				self.begin_turn(view, deadline - time.monotonic())
 
 	# ------------------------------------------------------------ table drawing
 
-	def card_img(self, key, height):
-		# key is a card value 1-8 or "back"; scaled copies are cached per height
-		height = int(height)
-		k = (key, height)
+	def card_img(self, key, height, ws=1.0):
+		# key is a card value 1-8 or "back"; scaled copies are cached. ws narrows the card (mid flip).
+		height = max(2, int(round(height / 2)) * 2)
+		width = max(2, int(round(height / CARD_ASPECT * ws / 2)) * 2)
+		k = (key, height, width)
 		if k not in self.img_cache:
 			if key not in self.img_src:
 				self.img_src[key] = Image.open(MEDIA / ("%s.jpg" % key)).convert("RGB")
-			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((round(height / CARD_ASPECT), height), Image.LANCZOS))
+			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
 		return self.img_cache[k]
+
+	def layout(self):
+		return Layout(self.canvas.winfo_width(), self.canvas.winfo_height(), self.table.order(), self.table.me)
 
 	def redraw(self):
 		c = self.canvas
 		c.delete("all")
+		t = self.table
 		W, H = c.winfo_width(), c.winfo_height()
-		if not self.board or W < 100 or H < 100:
+		if not t.names or W < 100 or H < 100:
 			return
-		public, hand, me = self.board
-		ids = list(public.names)
-		if me in ids:
-			i = ids.index(me)
-			ids = ids[i:] + ids[:i]      # me first, then turn order clockwise
-		n = len(ids)
+		L = self.layout()
+		me = t.me
 
-		hand_h = max(80, min(260, H * 0.21))     # my cards
-		disc_h = hand_h * 0.72                   # discard stacks
-		back_h = hand_h * 0.62                   # opponents' hands
-
-		# top and bottom seats keep room for their name plates, the rest of the table is spread between them
-		top = back_h / 2 + 46
-		bottom = H - (hand_h / 2 + 46)
-		cx, cy = W / 2, (top + bottom) / 2
-		rx, ry = W * 0.36, (bottom - top) / 2
-		disc_w = disc_h / CARD_ASPECT
-
-		for k, pid in enumerate(ids):
-			ang = math.pi / 2 + 2 * math.pi * k / n
-			sx, sy = cx + rx * math.cos(ang), cy + ry * math.sin(ang)
-			is_me = pid == me
-			alive = public.alive.get(pid, True)
+		for pid in L.ids:
+			alive = t.alive.get(pid, True)
 			items = []
+			sx, sy = L.seat[pid]
 			x0, y0, x1, y1 = sx, sy, sx, sy
 
 			def grow(bx0, by0, bx1, by1):
 				nonlocal x0, y0, x1, y1
 				x0, y0, x1, y1 = min(x0, bx0), min(y0, by0), max(x1, bx1), max(y1, by1)
 
-			# hand
-			if is_me:
-				cards = [card.value for card in hand] if alive else []
-				h = hand_h
-			else:
-				count = 0 if not alive else (2 if public.turn_player_id == pid else 1)
-				cards = ["back"] * count
-				h = back_h
+			# hand. The backdrop always has room for two cards so it does not twitch as cards come and go.
+			h = L.hand_h(pid)
 			w = h / CARD_ASPECT
-			gap = w * 1.08
-			left = sx - gap * (len(cards) - 1) / 2
-			for j, key in enumerate(cards):
-				x = left + j * gap
-				lift = 0
-				if is_me and self.selectable and j in self.selectable:
-					lift = 12
-				img = c.create_image(x, sy - lift, image=self.card_img(key, h))
+			for j in (0, 1):
+				bx, _ = L.hand_xy(pid, j, 2)
+				grow(bx - w / 2, sy - h / 2 - 12, bx + w / 2, sy + h / 2)
+			hand = t.hands.get(pid, [])
+			dx = t.shift[pid].dx
+			for j, key in enumerate(hand):
+				x, y = L.hand_xy(pid, j, len(hand))
+				x += dx
+				lift = 12 if (pid == me and self.selectable and j in self.selectable) else 0
+				img = c.create_image(x, y - lift, image=self.card_img(key, h))
 				items.append(img)
-				grow(x - w / 2, sy - lift - h / 2, x + w / 2, sy - lift + h / 2)
 				if lift:
-					c.create_rectangle(x - w / 2 - 2, sy - lift - h / 2 - 2, x + w / 2 + 2, sy - lift + h / 2 + 2, outline=ACCENT, width=3)
+					c.create_rectangle(x - w / 2 - 2, y - lift - h / 2 - 2, x + w / 2 + 2, y - lift + h / 2 + 2, outline=ACCENT, width=3)
 					c.tag_bind(img, "<Button-1>", lambda e, j=j: self._choose_card(j))
 					c.tag_bind(img, "<Enter>", lambda e: c.configure(cursor="hand2"))
 					c.tag_bind(img, "<Leave>", lambda e: c.configure(cursor=""))
@@ -303,36 +317,34 @@ class App:
 			tags = []
 			if not alive:
 				tags.append("OUT")
-			elif public.protected.get(pid):
+			elif t.protected.get(pid):
 				tags.append("PROTECTED")
-			label = "%s%s  (%d pts)" % (public.names[pid], " (you)" if is_me else "", public.points.get(pid, 0))
+			label = "%s%s  (%d pts)" % (t.names[pid], " (you)" if pid == me else "", t.points.get(pid, 0))
 			if tags:
 				label += "\n" + ", ".join(tags)
-			py = sy + h / 2 + 22 if is_me else sy - h / 2 - 22
-			t = c.create_text(sx, py, text=label, fill=FG if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
-			items.append(t)
-			bb = c.bbox(t)
-			grow(*bb)
+			px, py = L.plate_xy(pid)
+			txt = c.create_text(px, py, text=label, fill=FG if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
+			items.append(txt)
+			grow(*c.bbox(txt))
 
-			# discards, between the seat and the middle: oldest at the back, each newer card offset on top
-			disc = public.discards_by_player.get(pid, [])
-			dxc, dyc = sx + (cx - sx) * 0.55, sy + (cy - sy) * 0.55
+			# discards: oldest at the back, each newer card offset on top
+			disc = t.discards.get(pid, [])
+			dh, dw = L.disc_h, L.disc_w
+			for j in range(max(5, len(disc))):
+				bx, by = L.disc_xy(pid, j)
+				if j < 5 or j < len(disc):
+					grow(bx - dw / 2, by - dh / 2, bx + dw / 2, by + dh / 2)
 			if disc:
-				step = min(disc_w * 0.4, disc_w * 3.2 / max(1, len(disc) - 1)) if len(disc) > 1 else 0
-				total = disc_w + step * (len(disc) - 1)
-				dleft = dxc - total / 2 + disc_w / 2
 				for j, v in enumerate(disc):
-					x = dleft + j * step
-					items.append(c.create_image(x, dyc, image=self.card_img(v, disc_h)))
-				grow(dxc - total / 2, dyc - disc_h / 2, dxc + total / 2, dyc + disc_h / 2)
+					bx, by = L.disc_xy(pid, j)
+					items.append(c.create_image(bx, by, image=self.card_img(v, dh)))
 			else:
-				items.append(c.create_rectangle(dxc - disc_w / 2, dyc - disc_h / 2, dxc + disc_w / 2, dyc + disc_h / 2, outline="#2f8a60", dash=(4, 4)))
-				grow(dxc - disc_w / 2, dyc - disc_h / 2, dxc + disc_w / 2, dyc + disc_h / 2)
+				bx, by = L.disc_xy(pid, 0)
+				items.append(c.create_rectangle(bx - dw / 2, by - dh / 2, bx + dw / 2, by + dh / 2, outline="#2f8a60", dash=(4, 4)))
 
 			# seat backdrop, behind everything; ring on the player whose turn it is
-			is_turn = public.turn_player_id == pid
 			target_cb = self.target_choices.get(pid) if self.target_choices else None
-			outline, width = (ACCENT, 3) if is_turn else (SEAT, 1)
+			outline, width = (ACCENT, 3) if t.turn == pid else (SEAT, 1)
 			if target_cb:
 				outline, width = GOOD, 4
 			pad = 10
@@ -345,13 +357,23 @@ class App:
 					c.tag_bind(it, "<Leave>", lambda e: c.configure(cursor=""))
 
 		# middle: draw pile
-		pile_h = disc_h * 0.75
-		c.create_image(cx, cy, image=self.card_img("back", pile_h))
-		c.create_text(cx, cy + pile_h / 2 + 14, text="Deck: %d" % public.cards_remaining, fill=FG, font=("Helvetica", 12, "bold"))
+		dx_, dy_ = L.deck_xy()
+		if t.deck > 0:
+			c.create_image(dx_, dy_, image=self.card_img("back", L.pile_h))
+		else:
+			c.create_rectangle(dx_ - L.pile_h / CARD_ASPECT / 2, dy_ - L.pile_h / 2, dx_ + L.pile_h / CARD_ASPECT / 2, dy_ + L.pile_h / 2, outline="#2f8a60", dash=(4, 4))
+		c.create_text(dx_, dy_ + L.pile_h / 2 + 14, text="Deck: %d" % t.deck, fill=FG, font=("Helvetica", 12, "bold"))
 
-		# corner: the card set aside at the start of the round (face down)
-		c.create_image(16 + disc_w / 2, 16 + disc_h / 2, image=self.card_img("back", disc_h))
-		c.create_text(16 + disc_w / 2, 16 + disc_h + 12, text="Burned", fill=FG, font=("Helvetica", 11))
+		# corner: the face down pile set aside at the start of the round, only ever the top card is taken
+		ax, ay = L.aside_xy()
+		if t.aside:
+			for i in range(min(t.aside, 4)):      # a little thicker for a bigger pile
+				c.create_image(ax + i * 2, ay - i * 2, image=self.card_img("back", L.disc_h))
+			c.create_text(ax, ay + L.disc_h / 2 + 12, text="Set aside: %d" % t.aside, fill=FG, font=("Helvetica", 11))
+
+		# cards in the air, on top of everything
+		for sp in self.sprites:
+			c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
 
 	def end_round(self, text, game_over):
 		self.clear_turn()
@@ -451,6 +473,8 @@ class App:
 		self._submit(next(a for a in self.pending if a.guess == guess))
 
 	def _submit(self, action):
+		# the cards only move once the server confirms (play_event); if it refuses, play_rejected asks again
+		self.submitted = (self.view, self.turn_deadline)
 		self.clear_turn()
 		self.status.configure(text="Waiting for the other players...")
 		self.client.play(action)
