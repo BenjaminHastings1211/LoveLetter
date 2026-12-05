@@ -170,6 +170,7 @@ class App:
 		self.scenes = Scenes(self.table, self.sprites, self.layout, self.show_board)
 		self.submitted = None      # (view, deadline) of a move sent to the server and not confirmed yet
 		self._was_busy = False
+		self._had_bubbles = False
 		self.fast = queue.Queue()  # things shown at once, not held back by animations (chat bubbles)
 		self.bubbles = {}          # seat key -> {"lines", "t0", "dur"}, one per player, the newest message wins
 		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=12)
@@ -245,8 +246,10 @@ class App:
 				fn(*args)
 		except queue.Empty:
 			pass
-		if self.animator.busy or self._was_busy or self.bubbles:
+		# one more redraw after the last bubble or animation ends, or its final frame stays on the canvas
+		if self.animator.busy or self._was_busy or self.bubbles or self._had_bubbles:
 			self.redraw()
+		self._had_bubbles = bool(self.bubbles)
 		self._was_busy = self.animator.busy
 		self._tick()
 		if not self.closing:
@@ -348,13 +351,19 @@ class App:
 
 	def play_event(self, public, hand, pid, event, text):
 		self.submitted = None      # the server accepted whatever we sent
+		# a Priest played on me: the server only tells the player who played it what the card was, but it is
+		# my own card, so I can say what they saw (the table still has my hand from before this event)
+		if event.card_value == 2 and event.target_pid == pid and event.revealed_value is None and self.table.hands.get(pid):
+			seen = self.table.hands[pid][0]
+			if seen != "back":
+				text += " and saw %s" % card_name(seen)
 		self.log(text)
 		if event.pid not in self.table.hands:    # joined mid game, nothing on the table to animate from
 			return self.show_board(public, hand, pid)
 		self.animator.run(self.scenes.play(event, public, hand, pid))
 
 	def showdown(self, public, hand, pid, result):
-		# the deck ran out and the hands are compared (no showdown if only one player was left standing)
+		# the round is over: every hand still held is turned over (a server that sends no cards, nothing to show)
 		if not result.showdown or not set(result.showdown) <= set(self.table.hands):
 			return self.show_board(public, hand, pid)
 		self.animator.run(self.scenes.showdown(result, public, hand, pid))

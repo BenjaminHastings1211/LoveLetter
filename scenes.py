@@ -137,52 +137,107 @@ class Scenes:
 			return Par(leg(a, b, ka), leg(b, a, kb))
 		return Lazy(build)
 
-	def compare(self, a, b, ev):
-		"""Baron: both hand cards go to the middle (face up only if it is yours), grow, then the loser's
-		card turns over and goes to their discard pile and the winner's goes back to their hand."""
+	def face_off(self, who, known, losers, winners, staged, home, sequential):
+		"""Cards are turned over and compared: the one place Baron and the end of the round share.
+
+		who         player ids whose single hand card is shown, in order
+		known       {pid: value} the values this viewer gets to see; a card that is not here (or None) stays face
+		            down, except one that is already face up in the viewer's own hand
+		losers      their cards, face up, go onto their own discard pile
+		winners     their cards grow and move to the middle, stay a while, then go home
+		staged      "middle" (side by side in the middle) or "seats" (big, over their own seat) for the first showing
+		home        "pile": the winners' cards go to their discard pile too; "hand": back to their hand
+		sequential  turn them over one at a time, in order, to build up suspense
+		"""
 		def build():
 			t, L = self.t, self.layout()
-			ha, hb = t.hands.get(a) or [], t.hands.get(b) or []
-			if not ha or not hb:
-				return Wait(0)
-			cards = []
-			for pid, hand, side in ((a, ha, -1), (b, hb, 1)):
-				key = hand.pop()
-				t.shift[pid].dx = 0.0
-				x, y = L.hand_xy(pid, 0, 1)
-				cards.append({"pid": pid, "key": key, "side": side, "s": Sprite(key, x, y, L.hand_h(pid))})
-			mid_h = L.disc_h * 1.15
-			big_h = mid_h * 1.3
-			gap = big_h / CARD_ASPECT * 0.62
-			cx, cy = L.cx, L.cy
+			big_h = L.card_h * 1.5
+			gap = big_h / CARD_ASPECT * 1.3
+			n = len(who)
+			cards = {}       # pid -> (sprite, face it had in the hand)
 
-			def to_middle(c):
-				return self.move(c["s"], c["key"], (cx + c["side"] * gap, cy), mid_h)
+			def stage(i, pid):
+				if staged == "seats":
+					sx, sy = L.seat[pid]
+					ax, ay = L.aim[pid]
+					return sx + (ax - sx) * 0.3, sy + (ay - sy) * 0.3
+				return L.cx + (i - (n - 1) / 2) * gap, L.cy
 
-			def grow(c):
-				return Tween(c["s"], {"h": big_h}, 0.35, ease_out)
+			def value_of(pid):
+				v = known.get(pid)
+				if v is None:
+					key = cards[pid][1]
+					v = key if isinstance(key, int) else None     # my own card is already face up
+				return v
 
-			def leave(c):
-				pid, s = c["pid"], c["s"]
-				if ev.discard_by == pid:       # the loser: turns face up and goes on their pile
-					value, dst, h = ev.discard, L.disc_xy(pid, len(t.discards[pid])), L.disc_h
+			def lift(i, pid):
+				def b():
+					hand = t.hands.get(pid) or []
+					key = hand.pop() if hand else "back"
+					t.shift[pid].dx = 0.0
+					x, y = L.hand_xy(pid, 0, 1)
+					s = Sprite(key, x, y, L.hand_h(pid))
+					cards[pid] = (s, key)
+					self.sprites.append(s)
+					v = value_of(pid)
+					return self.move(s, v if v is not None else key, stage(i, pid), big_h, 0.7)
+				return Lazy(b)
+
+			def to_pile(pid):
+				def b():
+					s = cards[pid][0]
+					v = value_of(pid)
+					face = v if v is not None else s.key
+
 					def land():
 						self.sprites.remove(s)
-						t.discards[pid].append(value)
-					return Seq(self.move(s, value, dst, h), Call(land))
-				def back():                    # the winner (or both, on a tie) go back to the hand
-					self.sprites.remove(s)
-					t.hands[pid].append(c["key"])
-				return Seq(self.move(s, c["key"], L.hand_xy(pid, 0, 1), L.hand_h(pid)), Call(back))
+						t.discards[pid].append(face)
+					return Seq(self.move(s, face, L.disc_xy(pid, len(t.discards[pid])), L.disc_h), Call(land))
+				return Lazy(b)
 
-			return Seq(
-				Call(lambda: self.sprites.extend(c["s"] for c in cards)),
-				Par(*[to_middle(c) for c in cards]),
-				Wait(0.15),
-				Par(*[grow(c) for c in cards]),
-				Wait(0.7),
-				Par(*[leave(c) for c in cards]))
+			def to_middle(i, pid):
+				return Lazy(lambda: self.move(cards[pid][0], cards[pid][0].key, (L.cx + (i - (len(winners) - 1) / 2) * gap, L.cy), big_h * 1.2, 0.8))
+
+			def go_home(pid):
+				def b():
+					s, key = cards[pid]
+					if home == "pile":
+						return to_pile(pid)
+
+					def back():
+						self.sprites.remove(s)
+						t.hands[pid].append(key)
+					return Seq(self.move(s, key, L.hand_xy(pid, 0, 1), L.hand_h(pid)), Call(back))
+				return Lazy(b)
+
+			steps = []
+			if sequential:
+				for i, pid in enumerate(who):
+					steps += [lift(i, pid), Wait(0.55)]
+			else:
+				steps += [Par(*[lift(i, pid) for i, pid in enumerate(who)]), Wait(0.55)]
+			steps.append(Wait(0.6))
+			if losers:
+				steps.append(Par(*[to_pile(p) for p in losers]))
+			if winners:
+				steps += [Wait(0.9), Par(*[to_middle(i, p) for i, p in enumerate(winners)]), Wait(1.5), Par(*[go_home(p) for p in winners])]
+			return Seq(*steps)
 		return Lazy(build)
+
+	def compare(self, a, b, ev):
+		"""Baron: both cards go to the middle and turn over (the ones this viewer is allowed to see), the loser's
+		goes to their pile, the winner's grows and stays in the middle a while and then goes back to their hand.
+		The two players involved see each other's card, everybody else only sees the loser's."""
+		known = {}
+		if ev.revealed_value is not None:
+			known[b] = ev.revealed_value
+		if ev.shown_to_target is not None:
+			known[a] = ev.shown_to_target
+		if ev.discard_by is not None:
+			known[ev.discard_by] = ev.discard
+		loser = ev.discard_by
+		winners = [p for p in (a, b) if p != loser]      # a tie has no loser: both cards stay and go back
+		return self.face_off([a, b], known, [loser] if loser is not None else [], winners, "middle", "hand", False)
 
 	def peek(self, target, ev):
 		"""Priest: the target's card goes to the middle and grows. Only the player who played the Priest is
@@ -215,60 +270,15 @@ class Scenes:
 		return Lazy(build)
 
 	def showdown(self, result, public, hand, me):
-		"""The deck is out and the hands are compared. In seat order each card grows over its owner's seat and
-		turns face up, then the losing cards go to their piles, the winner's card hangs a bit longer, moves to
-		the middle to show who won, and finally goes to its pile too."""
+		"""The round is over. In seat order each remaining card grows over its owner's seat and turns face up, then the
+		losing cards go to their piles, the winner's grows, stays in the middle a while and goes to its pile too."""
 		shown = result.showdown
 		winners = set(result.winners)
 
 		def build():
-			t, L = self.t, self.layout()
+			t = self.t
 			order = [p for p in t.order() if p in shown]
-			cards = {}
-			big_h = L.disc_h * 1.5
-
-			def spot(pid):
-				sx, sy = L.seat[pid]
-				ax, ay = L.aim[pid]
-				return sx + (ax - sx) * 0.3, sy + (ay - sy) * 0.3
-
-			def reveal(pid):
-				def b():
-					hand_ = t.hands.get(pid) or []
-					key = hand_.pop() if hand_ else "back"
-					t.shift[pid].dx = 0.0
-					x, y = L.hand_xy(pid, 0, 1)
-					s = Sprite(key, x, y, L.hand_h(pid))
-					cards[pid] = s
-					self.sprites.append(s)
-					return self.move(s, shown[pid], spot(pid), big_h, 0.7)
-				return Lazy(b)
-
-			def to_pile(pid):
-				def b():
-					s = cards[pid]
-
-					def land():
-						self.sprites.remove(s)
-						t.discards[pid].append(shown[pid])
-					return Seq(self.move(s, shown[pid], L.disc_xy(pid, len(t.discards[pid])), L.disc_h), Call(land))
-				return Lazy(b)
-
-			win = [p for p in order if p in winners]
-			lose = [p for p in order if p not in winners]
-			gap = big_h / CARD_ASPECT * 1.3
-
-			def to_middle(i, pid):
-				return Lazy(lambda: self.move(cards[pid], shown[pid], (L.cx + (i - (len(win) - 1) / 2) * gap, L.cy), big_h * 1.2, 0.8))
-
-			steps = []
-			for p in order:
-				steps += [reveal(p), Wait(0.55)]
-			steps.append(Wait(0.6))
-			if lose:
-				steps.append(Par(*[to_pile(p) for p in lose]))
-			if win:
-				steps += [Wait(0.9), Par(*[to_middle(i, p) for i, p in enumerate(win)]), Wait(1.5), Par(*[to_pile(p) for p in win])]
+			steps = [self.face_off(order, shown, [p for p in order if p not in winners], [p for p in order if p in winners], "seats", "pile", True)]
 
 			def finish():
 				self.on_commit(public, hand, me)

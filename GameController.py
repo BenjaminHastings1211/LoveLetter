@@ -46,22 +46,26 @@ class Event:
 	discard: Optional[int] = None
 	discard_by: Optional[int] = None
 	revealed_value: Optional[int] = None
+	shown_to_target: Optional[int] = None   # Baron: the card of the player who played it, only the target gets to see it
 	swap: bool = False
 	eliminated: Optional[int] = None
 
-	# only the player that played the card may see what it revealed.
-	# returns a copy, the original is never mutated.
+	# only the player that played the card may see what it revealed (revealed_value), and only the player
+	# it was played on may see shown_to_target. returns a copy, the original is never mutated.
 	def redacted_for(self, viewer_pid):
-		if self.revealed_value is not None and viewer_pid != self.pid:
-			return replace(self, revealed_value=None)
-		return self
+		out = self
+		if out.revealed_value is not None and viewer_pid != out.pid:
+			out = replace(out, revealed_value=None)
+		if out.shown_to_target is not None and viewer_pid != out.target_pid:
+			out = replace(out, shown_to_target=None)
+		return out
 
 
 @dataclass
 class RoundResult:
 	winners: List[int]
 	reason: str                                   # last_standing | high_card | discard_sum | shared | none
-	showdown: Dict[int, int] = field(default_factory=dict)  # pid -> card value, only if nobody won by elimination
+	showdown: Dict[int, int] = field(default_factory=dict)  # pid -> card value of every hand still held when the round ended
 	game_winner: Optional[int] = None
 
 
@@ -255,12 +259,15 @@ class GameController:
 
 	def _finish_round(self):
 		ps = self.public_state
+		ps.cards_remaining = len(self.deck)
 		alive = [pid for pid in self.players if ps.alive[pid]]
 		showdown = {}
 
 		if len(alive) <= 1:
 			winners = alive
 			reason = "last_standing" if alive else "none"
+			# the cards still held are turned over at the end of every round, also when nobody is left to compare with
+			showdown = {pid: self.players_map[pid].hand[0].value for pid in alive if self.players_map[pid].hand}
 		else:
 			# highest card in hand wins
 			showdown = {pid: self.players_map[pid].hand[0].value for pid in alive}
@@ -387,6 +394,7 @@ class GameController:
 
 	def _draw_replacement(self):
 		card = self.deck.draw()
+		self.public_state.cards_remaining = len(self.deck)   # the public count must follow every draw, not just the turn draw
 		if card is None:
 			# deck ran dry, take the card burned at the start of the round
 			card = self.burned_card
@@ -426,6 +434,11 @@ class GameController:
 		event.target_pid = action.target
 		target_value = self.players_map[action.target].hand[0].value
 		player_value = self.players_map[pid].hand[0].value
+
+		# both players get to see the other's card, nobody else does (the loser's card is public anyway,
+		# it is discarded)
+		event.revealed_value = target_value
+		event.shown_to_target = player_value
 
 		if player_value > target_value:
 			self._eliminate(action.target, event)
