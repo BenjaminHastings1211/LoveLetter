@@ -36,6 +36,9 @@ Step = namedtuple("Step", "pending selectable pending_card selected_card target_
 # animation speed per pace the host can pick (1.0 = the speed the animations are written at)
 PACE_SPEED = {"fast": 2.2, "normal": 1.4, "slow": 1.0}   # "slow" is the speed the animations were written at, nobody plays slower than that
 
+SHIELD_OPACITY = 0.88   # how solid the protection shield is drawn
+SHIELD_SIZE = 1.25     # its size, in card heights
+
 FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
 
 BG = "#1e2a38"
@@ -497,6 +500,22 @@ class App:
 			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
 		return self.img_cache[k]
 
+	def shield_img(self, size):
+		"""The shield shown over a protected player's mat, `size` px square. Keeps its transparency, and is a little
+		see-through so the cards under it can still be made out."""
+		size = max(2, int(round(size / 2)) * 2)
+		k = ("shield", size)
+		if k not in self.img_cache:
+			if "shield" not in self.img_src:
+				src = Image.open(card_image_path("shield")).convert("RGBA")
+				src.putalpha(src.getchannel("A").point(lambda a: int(a * SHIELD_OPACITY)))
+				self.img_src["shield"] = src
+			src = self.img_src["shield"]
+			side = max(src.size)
+			scale = size / side
+			self.img_cache[k] = ImageTk.PhotoImage(src.resize((max(1, round(src.width * scale)), max(1, round(src.height * scale))), Image.LANCZOS))
+		return self.img_cache[k]
+
 	def _draw_board(self, L):
 		"""The scoreboard, bottom right: every player and their score. It shows shown_points, which only goes up
 		when a "+1" has arrived, so the number changes the moment the point lands."""
@@ -597,8 +616,6 @@ class App:
 			tags = []
 			if not alive:
 				tags.append("OUT")
-			elif t.protected.get(pid):
-				tags.append("PROTECTED")
 			label = "%s%s" % (t.names[pid], " (you)" if pid == me else "")
 			if not t.in_lobby:
 				label += "  (%d pts)" % t.shown_points.get(pid, 0)
@@ -669,6 +686,12 @@ class App:
 				c.create_text(sp.x, sp.y, text=sp.text, fill=sp.color, font=("Helvetica", size, "bold"))
 			else:
 				c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
+
+		# a protected player's mat wears a shield, above everything else on the table
+		for pid in L.ids:
+			if t.protected.get(pid) and t.alive.get(pid, True) and not t.in_lobby:
+				x0, y0, x1, y1 = L.mat(pid)
+				c.create_image((x0 + x1) / 2, (y0 + y1) / 2, image=self.shield_img(L.card_h * SHIELD_SIZE))
 
 		# chat bubbles over the top, they may cover other players' things for a moment
 		now = time.monotonic()

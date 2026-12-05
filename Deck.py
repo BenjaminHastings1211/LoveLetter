@@ -48,7 +48,8 @@ DEFAULT_PACK = "batman"
 
 CARD_NAMES = {}   # value -> display name
 CARD_FRONTS = {}  # value -> front image, relative to the pack folder
-PACK = {"id": None, "back": None}
+PACK = {"id": None, "back": None, "shield": None}   # shield: optional, a pack without one uses media/shield.png
+DEFAULT_SHIELD = Path(__file__).parent / "media" / "shield.png"
 
 
 def list_packs():
@@ -74,14 +75,18 @@ def set_pack(pack):
 		CARD_FRONTS[int(k)] = str(card["front"])
 	PACK["id"] = str(pack["id"])
 	PACK["back"] = str(pack["back"])
+	PACK["shield"] = str(pack["shield"]) if pack.get("shield") else None
 
 
 def pack_to_dict():
-	return {
+	pack = {
 		"id": PACK["id"],
 		"back": PACK["back"],
 		"cards": {str(v): {"name": CARD_NAMES[v], "front": CARD_FRONTS[v]} for v in CARD_NAMES},
 	}
+	if PACK["shield"]:
+		pack["shield"] = PACK["shield"]
+	return pack
 
 
 def card_name(value):
@@ -91,7 +96,9 @@ def card_name(value):
 # image file for a card value or "back". Pack data may come from a server,
 # so anything that would resolve outside the pack folder is refused.
 def card_image_path(key):
-	rel = PACK["back"] if key == "back" else CARD_FRONTS.get(key)
+	if key == "shield" and not PACK["shield"]:
+		return DEFAULT_SHIELD
+	rel = PACK["back"] if key == "back" else PACK["shield"] if key == "shield" else CARD_FRONTS.get(key)
 	if PACK["id"] is None or rel is None:
 		raise KeyError("no art for card %r" % (key,))
 	root = (PACKS_DIR / PACK["id"]).resolve()
