@@ -40,7 +40,7 @@ class Deck:
 
 
 # A card pack is a folder media/packs/<id>/ holding pack.json (names, front art,
-# back art; paths relative to the folder) and the images.
+# back art, the protection shield; paths relative to the folder) and the images.
 # The server loads one with load_pack(); clients start empty and fill the same
 # tables from what the server sends (set_pack), so the server decides the look.
 PACKS_DIR = Path(__file__).parent / "media" / "packs"
@@ -48,8 +48,7 @@ DEFAULT_PACK = "batman"
 
 CARD_NAMES = {}   # value -> display name
 CARD_FRONTS = {}  # value -> front image, relative to the pack folder
-PACK = {"id": None, "back": None, "shield": None}   # shield: optional, a pack without one uses media/shield.png
-DEFAULT_SHIELD = Path(__file__).parent / "media" / "shield.png"
+PACK = {"id": None, "back": None, "shield": None}
 
 
 def list_packs():
@@ -63,10 +62,10 @@ def load_pack(pack_id=DEFAULT_PACK):
 		raise ValueError("unknown card pack %r (looked for %s)" % (pack_id, path))
 	with open(path, encoding="utf-8") as f:
 		data = json.load(f)
-	set_pack({"id": pack_id, "back": data["back"], "cards": data["cards"]})
+	set_pack({"id": pack_id, "back": data["back"], "shield": data["shield"], "cards": data["cards"]})
 
 
-# pack: {"id": str, "back": str, "cards": {"1": {"name": str, "front": str}, ...}}
+# pack: {"id": str, "back": str, "shield": str, "cards": {"1": {"name": str, "front": str}, ...}}
 def set_pack(pack):
 	CARD_NAMES.clear()
 	CARD_FRONTS.clear()
@@ -75,18 +74,16 @@ def set_pack(pack):
 		CARD_FRONTS[int(k)] = str(card["front"])
 	PACK["id"] = str(pack["id"])
 	PACK["back"] = str(pack["back"])
-	PACK["shield"] = str(pack["shield"]) if pack.get("shield") else None
+	PACK["shield"] = str(pack["shield"])
 
 
 def pack_to_dict():
-	pack = {
+	return {
 		"id": PACK["id"],
 		"back": PACK["back"],
+		"shield": PACK["shield"],
 		"cards": {str(v): {"name": CARD_NAMES[v], "front": CARD_FRONTS[v]} for v in CARD_NAMES},
 	}
-	if PACK["shield"]:
-		pack["shield"] = PACK["shield"]
-	return pack
 
 
 def card_name(value):
@@ -96,8 +93,6 @@ def card_name(value):
 # image file for a card value or "back". Pack data may come from a server,
 # so anything that would resolve outside the pack folder is refused.
 def card_image_path(key):
-	if key == "shield" and not PACK["shield"]:
-		return DEFAULT_SHIELD
 	rel = PACK["back"] if key == "back" else PACK["shield"] if key == "shield" else CARD_FRONTS.get(key)
 	if PACK["id"] is None or rel is None:
 		raise KeyError("no art for card %r" % (key,))

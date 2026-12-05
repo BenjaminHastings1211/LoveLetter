@@ -1,6 +1,7 @@
 {
 	"name": "Love Letter",
 	"back": "back.jpg",
+	"shield": "shield.png",
 	"cards": {
 		"1": {
 			"name": "Guard",

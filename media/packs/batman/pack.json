@@ -1,6 +1,7 @@
 {
 	"name": "Batman",
 	"back": "back.jpg",
+	"shield": "shield.png",
 	"cards": {
 		"1": {"name": "Batman",       "front": "1.jpg"},
 		"2": {"name": "Cat Women",    "front": "2.jpg"},
