@@ -180,6 +180,9 @@ class App:
 		self.fast = queue.Queue()  # things shown at once, not held back by animations (chat bubbles)
 		self.bubbles = {}          # seat key -> {"lines", "t0", "dur"}, one per player, the newest message wins
 		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=12)
+		self.selected_card = None  # the hand index chosen so far this turn (shown lifted, click it again to take it back)
+		self.history = []          # snapshots of the choices before each step, so a step can be taken back
+		self._asked = ("", [])
 		self.selectable = None     # hand indexes that can be clicked right now
 		self.target_choices = None # pid -> callback while a target is being picked
 		self.img_src = {}
@@ -200,6 +203,9 @@ class App:
 		self.canvas.pack(side="left", fill="both", expand=True)
 		self.canvas.bind("<Configure>", lambda e: self.redraw())
 		self.canvas.bind("<Motion>", self._hover_move)
+		for ev in ("<Button-2>", "<Button-3>"):         # right click (Button-2 on a Mac)
+			self.canvas.bind(ev, lambda e: self._back())
+		root.bind("<Escape>", lambda e: self._back())
 		self.canvas.bind("<Leave>", lambda e: (setattr(self, "_pointer", None), self._set_hover(None)))
 		self.hover = None          # the pickable seat the pointer is over while choosing a target, drawn a little lighter
 		self._pointer = None
@@ -484,12 +490,12 @@ class App:
 			for j, key in enumerate(hand):
 				x, y = L.hand_xy(pid, j, len(hand))
 				x += dx
-				lift = 12 if (pid == me and self.selectable and j in self.selectable) else 0
+				lift = 12 if (pid == me and ((self.selectable and j in self.selectable) or j == self.selected_card)) else 0
 				img = c.create_image(x, y - lift, image=self.card_img(key, h))
 				items.append(img)
 				if lift:
 					c.create_rectangle(x - w / 2 - 2, y - lift - h / 2 - 2, x + w / 2 + 2, y - lift + h / 2 + 2, outline=ACCENT, width=3)
-					c.tag_bind(img, "<Button-1>", lambda e, j=j: self._choose_card(j))
+					c.tag_bind(img, "<Button-1>", lambda e, j=j: self._card_click(j))
 					c.tag_bind(img, "<Enter>", lambda e: c.configure(cursor="hand2"))
 					c.tag_bind(img, "<Leave>", lambda e: c.configure(cursor=""))
 
@@ -603,6 +609,8 @@ class App:
 		self.turn_deadline = (received if received is not None else time.monotonic()) + timeout
 		self.selectable = {a.card_index for a in self.pending}
 		self.target_choices = None
+		self.selected_card = None
+		self.history = []
 		self.redraw()
 		self._ask("Click a card to play", [])
 
@@ -611,6 +619,8 @@ class App:
 		self.pending = None
 		self.turn_deadline = None
 		self.selectable = None
+		self.selected_card = None
+		self.history = []
 		self.target_choices = None
 		self.hover = None
 		self.prompt.configure(text="")
@@ -630,6 +640,7 @@ class App:
 
 	def _ask(self, text, options):
 		# options: list of (label, callback, card value or None), shown as a grid of buttons
+		self._asked = (text, options)
 		self.prompt.configure(text=text)
 		self._clear_choices()
 		self.thumbs = []
@@ -647,7 +658,29 @@ class App:
 			b.grid(row=i // 3, column=i % 3, padx=3, pady=3)
 
 	# Same narrowing as HumanLogic.prompt_action: card, then target, then guess.
+	def _push(self):
+		# what the screen needs to show to be back at this step
+		self.history.append((self.pending, self.selectable, self.selected_card, self.target_choices, self._asked))
+
+	# Take back the last choice (Esc, right click, or clicking the chosen card again). Nothing has been sent to the
+	# server yet at this point, the move is only sent once the last choice is made, so this is only a screen change.
+	def _back(self):
+		if not self.view or not self.history:
+			return
+		self.pending, self.selectable, self.selected_card, self.target_choices, asked = self.history.pop()
+		self._refresh_hover()
+		self.redraw()
+		self._ask(*asked)
+
+	def _card_click(self, index):
+		if index == self.selected_card:
+			self._back()
+		else:
+			self._choose_card(index)
+
 	def _choose_card(self, index):
+		self._push()
+		self.selected_card = index
 		self.pending = [a for a in self.pending if a.card_index == index]
 		self.selectable = None
 		names = self.view.public.names
@@ -661,9 +694,10 @@ class App:
 		self.target_choices = {t: (lambda t=t: self._choose_target(t)) for t in targets}
 		self._refresh_hover()
 		self.redraw()
-		self._ask("Click a player to target with %s" % card, [])
+		self._ask("Click a player to target with %s\n(click the card again, Esc or right click to go back)" % card, [])
 
 	def _choose_target(self, target):
+		self._push()
 		self.pending = [a for a in self.pending if a.target == target]
 		self.target_choices = None
 		self._refresh_hover()
@@ -672,7 +706,7 @@ class App:
 		if not guesses:
 			return self._submit(self.pending[0])
 		name = self.view.public.names[target]
-		self._ask("Guess %s's hand" % name,
+		self._ask("Guess %s's hand\n(click your card again, Esc or right click to go back)" % name,
 			[("%d %s" % (g, card_name(g)), lambda g=g: self._choose_guess(g), g) for g in guesses])
 
 	def _choose_guess(self, guess):
