@@ -39,6 +39,7 @@ class Table:
 		self.aside_incoming = 0  # cards flying to the pile right now, so each one lands on its own layer
 		self.in_lobby = False  # waiting for the game to start: seats and a full deck, no points yet
 		self.showdown = False  # the round is over and the cards are being turned over: protection no longer matters
+		self.board_rank = []   # scoreboard order as last shown, so players who tie keep the order they were in
 
 	def _copy_public(self, public, me):
 		self.me = me
@@ -113,8 +114,9 @@ class Table:
 
 class Layout:
 	PLATE_HALF = 70      # half the width reserved for a seat's name plate
-	def __init__(self, W, H, ids, me, points=None):
+	def __init__(self, W, H, ids, me, points=None, rank=None):
 		self.W, self.H, self.ids, self.me = W, H, ids, me
+		self.rank = rank if rank is not None else []   # the scoreboard order of the last draw, updated by board_order()
 		self.points = points or {}   # what the scoreboard shows, it sorts on it
 		n = len(ids)
 		# the right edge is kept for the deck (middle), the set-aside pile (top) and the scoreboard (bottom)
@@ -220,9 +222,12 @@ class Layout:
 		return self.W - 14 - (self.side - 28), self.H - 14 - h, self.W - 14, self.H - 14
 
 	def board_order(self):
-		"""Players on the scoreboard, highest score first (seat order breaks ties). Follows the shown points, so a
-		row moves up when its +1 lands."""
-		return sorted(self.ids, key=lambda pid: -self.points.get(pid, 0))
+		"""Players on the scoreboard, highest score first. Players who tie keep the order they had on the board
+		before (new ones go last, in seat order). Follows the shown points, so a row moves up when its +1 lands."""
+		base = [p for p in self.rank if p in self.ids] + [p for p in self.ids if p not in self.rank]
+		order = sorted(base, key=lambda pid: -self.points.get(pid, 0))     # stable
+		self.rank[:] = order
+		return order
 
 	def board_row_y(self, pid):
 		x0, y0, x1, y1 = self.board_box()

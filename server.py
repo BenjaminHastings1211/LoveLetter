@@ -3,8 +3,8 @@ Love Letter server. One game room, one TCP connection per player (see protocol.p
 
 Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
 Console:  type commands in this terminal:  start | end | bot add n [kind] | bot remove n [kind] | players | help | quit
-Host:     the first human to join; sends /start, /exit, /pace, /pack, /points, /bot, /help as chat (never shown to other players)
-Bots:     `bot add n [random|smart|monte]` spawns n bot.py processes that connect to this server like any client (2s delay)
+Host:     the first human to join; sends /start, /exit, /pace, /pack, /points, /bot as chat; everyone has /watch, /play, /help (commands are never shown to other players)
+Bots:     `bot add n [easy|normal|hard]` spawns n bot.py processes that connect to this server like any client (2s delay)
 
 The server is authoritative: clients only ever send a requested action, the
 GameController validates it against the legal actions. Everything runs on one
@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import logging
 import os
+import random
 import re
 import secrets
 import subprocess
@@ -33,10 +34,14 @@ log = logging.getLogger("server")
 
 TURN_TIMEOUT = 60              # seconds a connected player has to move
 DISCONNECTED_TURN_TIMEOUT = 3  # a player whose connection dropped is auto-played quickly
-# kinds of bot: name for the command line -> (how bot.py is told, name prefix at the table)
-BOT_KINDS = {"random": ("random", "Rando"), "smart": ("smart", "Smart"), "monte": ("montecarlo", "Monty")}
-BOT_KIND_ALIASES = {"montecarlo": "monte", "montycarlo": "monte", "mc": "monte", "heuristic": "smart"}
-DEFAULT_BOT_KIND = "smart"
+# kinds of bot: difficulty for the command line -> how bot.py is told
+BOT_KINDS = {"easy": "random", "normal": "smart", "hard": "montecarlo"}
+BOT_KIND_ALIASES = {"random": "easy", "smart": "normal", "heuristic": "normal", "monte": "hard", "montecarlo": "hard", "montycarlo": "hard", "mc": "hard"}
+DEFAULT_BOT_KIND = "normal"
+# bots are named from this list (plus their difficulty, "Gus (easy)"), in random order
+BOT_NAMES = ["Gus", "Mabel", "Otis", "Pearl", "Rex", "Ziggy", "Nova", "Biscuit", "Waffles", "Pixel", "Maple", "Bruno", "Clover",
+	"Fig", "Hazel", "Juno", "Kiwi", "Luna", "Milo", "Nugget", "Olive", "Pepper", "Quill", "Roxy", "Sprout", "Tango", "Wilbur",
+	"Yara", "Basil", "Cosmo", "Dexter", "Ember", "Finn", "Ginger", "Harlow", "Iggy", "Jasper", "Koda", "Mochi", "Pickle"]
 BOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py")   # bots are separate processes that join over TCP
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
@@ -82,7 +87,9 @@ class Connection:
 
 
 class Session:
-	def __init__(self, pid, name, token, is_bot=False, color=None):
+	def __init__(self, pid, name, token, is_bot=False, color=None, spectator=False):
+		self.spectator = spectator   # watching: no seat, no pid in the game (pids are negative), may chat
+		self.want_play = False       # a spectator who asked for a seat during a game, gets one when the game goes back to the lobby
 		self.pid = pid
 		self.name = name
 		self.color = color
@@ -121,6 +128,7 @@ class Server:
 		if pack is not None:
 			load_pack(pack)
 		self.point_threshold = point_threshold
+		self._spectators_seen = 0   # spectators get negative pids, -1, -2, ... never reused
 		self.host_pid = None  # first human in the room, may use /start and /exit
 		self.pace = "normal"  # animation speed for everyone, see PACES
 		self.game = GameController(point_threshold)
@@ -154,22 +162,77 @@ class Server:
 		host = self.sessions.get(self.host_pid)
 		return host.name if host else None
 
-	# the host is always a connected human; called whenever that may have stopped being true
+	# the host is always a connected human (seated players first, then spectators); called whenever that may have stopped being true
 	def _ensure_host(self):
 		host = self.sessions.get(self.host_pid)
 		if host is not None and host.conn is not None:
 			return
 		had_host = self.host_pid is not None
 		self.host_pid = None
-		for pid in self.game.players:
-			s = self.sessions.get(pid)
-			if s is not None and not s.is_bot and s.conn is not None:
-				self.host_pid = pid
+		for s in sorted(self.sessions.values(), key=lambda s: s.spectator):
+			if not s.is_bot and s.conn is not None:
+				self.host_pid = s.pid
 				break
 		if self.host_pid is not None and had_host:
 			name = self.sessions[self.host_pid].name
 			self._notice("%s is now the host" % name)
 			log.info("%s is now the host", name)
+
+	# nobody human is connected any more: the room would stay locked (a game nobody can finish, bots with nobody to play)
+	def _abandoned(self):
+		return not any(s.conn is not None and not s.is_bot for s in self.sessions.values())
+
+	def _reset(self):
+		log.info("Everyone left, back to an empty lobby")
+		self._cancel_timer()
+		self._turn_serial += 1
+		for s in list(self.sessions.values()):
+			if s.conn is not None:
+				conn, s.conn = s.conn, None    # the handler then sees a stale connection and leaves the session alone
+				conn.close()
+		for name in list(self.bots):
+			self._reap_bot(name)
+		self.game = GameController(self.point_threshold)
+		self.sessions = {}
+		self.by_token = {}
+		self.host_pid = None
+
+	def _new_spectator_pid(self):
+		self._spectators_seen += 1
+		return -self._spectators_seen
+
+	# a session gets another pid (its seat changed): keep the sessions table and the host pointing at it
+	def _set_pid(self, session, pid):
+		self.sessions.pop(session.pid, None)
+		if self.host_pid == session.pid:
+			self.host_pid = pid
+		session.pid = pid
+		self.sessions[pid] = session
+
+	# takes a session out of the room. A seated player only in the lobby (the game forgets them)
+	def _remove_session(self, session):
+		if session.conn is not None:
+			conn, session.conn = session.conn, None
+			conn.close()
+		if not session.spectator and session.pid in self.game.players_map:
+			self.game.remove_player(session.pid)
+		self.sessions.pop(session.pid, None)
+		self.by_token.pop(session.token, None)
+		self._reap_bot(session.name)
+
+	# a full lobby makes room for a human by dropping the newest bot
+	def _replace_bot(self, for_name):
+		bots = [s for s in self.sessions.values() if s.is_bot and not s.spectator]
+		if not bots:
+			return False
+		bot = bots[-1]
+		self._remove_session(bot)
+		self._notice("%s took the seat of %s" % (for_name, bot.name))
+		return True
+
+	def _roster_changed(self):
+		if self.game.state == LOBBY:    # a lobby screen in the middle of a game would wipe the table
+			self._broadcast_lobby()
 
 	def _notice(self, text):
 		for s in self.sessions.values():
@@ -241,17 +304,22 @@ class Server:
 			return
 		session.conn = None
 		log.info("%s disconnected", session.name)
+		if self.sessions.get(session.pid) is not session:   # already removed (bot replaced, room reset)
+			return
 
-		if self.game.state == LOBBY:
-			self.game.remove_player(session.pid)
-			del self.sessions[session.pid]
-			del self.by_token[session.token]
-			self._reap_bot(session.name)
+		if session.spectator or self.game.state == LOBBY:
+			self._remove_session(session)
 			self._ensure_host()
-			self._broadcast_lobby()
+			if self._abandoned():
+				self._reset()
+				return
+			self._roster_changed()
 			return
 
 		self._ensure_host()
+		if self._abandoned():
+			self._reset()
+			return
 		if self.game.state == PLAYING and self.game.current_pid == session.pid:
 			self._start_turn_io()  # re-arms the timer with the short disconnected timeout
 
@@ -274,7 +342,7 @@ class Server:
 			if self.host_pid is None:
 				self.host_pid = session.pid
 			conn.reply(req_id, pid=session.pid, token=session.token, name=session.name, color=session.color,
-				host=self.host_pid == session.pid, rejoined=True, pack=proto.pack_to_dict())
+				host=self.host_pid == session.pid, rejoined=True, spectator=session.spectator, pack=proto.pack_to_dict())
 			log.info("%s reconnected", session.name)
 			self._send_state(session)
 			return session
@@ -284,27 +352,43 @@ class Server:
 			conn.reply(req_id, False, error="name must be 1-%d printable characters" % MAX_NAME_LENGTH)
 			return None
 		name = name.strip()
+		if name in self._session_names():
+			conn.reply(req_id, False, error="the name %s is already taken" % name)
+			return None
 		bot_key = msg.get("bot_key")
 		is_bot = isinstance(bot_key, str) and secrets.compare_digest(bot_key, self.bot_key)
 
+		# a game is running, or the lobby is full of humans: watch. A full lobby with bots in it gives a bot's seat to a human
+		spectator = False
+		if not is_bot:
+			if self.game.state != LOBBY:
+				spectator = True
+			elif self.game.player_count >= MAX_PLAYERS and not self._replace_bot(name):
+				spectator = True
+
 		try:
-			player = self.game.add_player(name, AGENT if is_bot else HUMAN)
+			pid = self._new_spectator_pid() if spectator else self.game.add_player(name, AGENT if is_bot else HUMAN).id
 		except GameError as e:
 			conn.reply(req_id, False, error=str(e))
 			return None
 
-		session = Session(player.id, name, secrets.token_hex(16), is_bot=is_bot, color=self._pick_color())
+		session = Session(pid, name, secrets.token_hex(16), is_bot=is_bot, color=self._pick_color(), spectator=spectator)
 		session.conn = conn
-		self.sessions[player.id] = session
+		self.sessions[pid] = session
 		self.by_token[session.token] = session
-		self.game.public_state.colors[player.id] = session.color
+		if not spectator:
+			self.game.public_state.colors[pid] = session.color
 		if self.host_pid is None and not is_bot:
 			self.host_pid = session.pid
 
 		conn.reply(req_id, pid=session.pid, token=session.token, name=name, color=session.color,
-			host=self.host_pid == session.pid, rejoined=False, pack=proto.pack_to_dict())
-		log.info("%s joined%s", name, " as host" if self.host_pid == session.pid else (" (bot)" if is_bot else ""))
-		self._broadcast_lobby()
+			host=self.host_pid == session.pid, rejoined=False, spectator=spectator, pack=proto.pack_to_dict())
+		log.info("%s joined%s", name, " as host" if self.host_pid == session.pid else (" (bot)" if is_bot else (" as a spectator" if spectator else "")))
+		if self.game.state == LOBBY:
+			self._broadcast_lobby()
+		else:
+			self._notice("%s is watching" % name)
+			self._send_state(session)
 		return session
 
 	def _cmd_chat(self, conn, session, req_id, msg):
@@ -330,13 +414,14 @@ class Server:
 	def _host_command(self, conn, session, req_id, text):
 		command = text.split()[0].lower()
 		args = text.split()[1:]
-		handlers = {"/start": lambda: self.cmd_start(), "/exit": lambda: self.cmd_end(), "/help": lambda: self._cmd_help(),
+		everyone = {"/help": lambda: self._cmd_help(session), "/watch": lambda: self._cmd_watch(session), "/play": lambda: self._cmd_sit(session)}
+		host_only = {"/start": lambda: self.cmd_start(), "/exit": lambda: self.cmd_end(),
 			"/pace": lambda: self._cmd_pace(args), "/pack": lambda: self._cmd_pack(args),
 			"/points": lambda: self._cmd_points(args), "/bot": lambda: self.cmd_bot(args)}
-		handler = handlers.get(command)
+		handler = everyone.get(command) or host_only.get(command)
 		if handler is None:
 			conn.reply(req_id, False, error="unknown command %s (try /help)" % command)
-		elif session.pid != self.host_pid:
+		elif command in host_only and session.pid != self.host_pid:
 			conn.reply(req_id, False, error="only the host can use %s" % command)
 		else:
 			error = handler()
@@ -344,7 +429,44 @@ class Server:
 				conn.reply(req_id, False, error=error)
 			else:
 				conn.reply(req_id)
-				log.info("host %s used %s", session.name, command)
+				log.info("%s used %s", session.name, command)
+
+	# /watch: give up the seat and watch, in the lobby only (leaving a game would break the round)
+	def _cmd_watch(self, session):
+		if session.spectator:
+			return "you are already watching"
+		if self.game.state != LOBBY:
+			return "you can only sit out in the lobby, wait for the game to end"
+		self.game.remove_player(session.pid)
+		self._set_pid(session, self._new_spectator_pid())
+		session.spectator = True
+		self._notice("%s is now watching" % session.name)
+		self._send_state(session)       # it carries the new pid
+		self._broadcast_lobby()
+
+	# /play: take a seat. In the lobby at once (a bot gives up its seat if the table is full), during a game
+	# the spectator is seated when the game goes back to the lobby
+	def _cmd_sit(self, session):
+		if not session.spectator:
+			return "you are already playing"
+		if self.game.state != LOBBY:
+			session.want_play = True
+			session.push({"type": "notice", "text": "You will get a seat when the game goes back to the lobby"})
+			return
+		error = self._seat(session)
+		if error:
+			return error
+		self._send_state(session)
+		self._broadcast_lobby()
+
+	def _seat(self, session):
+		if self.game.player_count >= MAX_PLAYERS and not self._replace_bot(session.name):
+			return "the table is full"
+		player = self.game.add_player(session.name, HUMAN)
+		self._set_pid(session, player.id)
+		session.spectator = session.want_play = False
+		self.game.public_state.colors[player.id] = session.color
+		self._notice("%s is now playing" % session.name)
 
 	def _cmd_pace(self, args):
 		if len(args) != 1 or args[0].lower() not in PACES:
@@ -396,14 +518,16 @@ class Server:
 		self._notice("Points to win: %d" % n)
 		self._broadcast_lobby()      # the lobby screen shows it
 
-	def _cmd_help(self):
-		host = self.sessions[self.host_pid]
-		for line in ("Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby",
-			"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace,
-			"/pack [name] - list the card packs, or switch to one between rounds (now: %s)" % PACK["id"], "/points <n> - points needed to win, %d-%d, in the lobby only (now: %d)" % (MIN_POINTS, MAX_POINTS, self.point_threshold),
-				"/bot add <n> [random|smart|monte] | /bot remove <n> [kind] - add or remove bots, in the lobby only",
-			"/help - show this list"):
-			host.push({"type": "notice", "text": line})
+	def _cmd_help(self, session):
+		lines = ["Commands:", "/watch - sit out and watch the game (in the lobby)", "/play - take a seat (during a game: when it is back in the lobby)", "/help - show this list"]
+		if session.pid == self.host_pid:
+			lines += ["Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby",
+				"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace,
+				"/pack [name] - list the card packs, or switch to one between rounds (now: %s)" % PACK["id"],
+				"/points <n> - points needed to win, %d-%d, in the lobby only (now: %d)" % (MIN_POINTS, MAX_POINTS, self.point_threshold),
+				"/bot add <n> [%s] | /bot remove <n> [kind] - add or remove bots, in the lobby only" % "|".join(BOT_KINDS)]
+		for line in lines:
+			session.push({"type": "notice", "text": line})
 
 	def _cmd_play(self, conn, session, req_id, msg):
 		try:
@@ -422,13 +546,17 @@ class Server:
 	# ------------------------------------------------------------ broadcasting
 
 	def _hand(self, pid):
-		return proto.hand_to_list(self.game.players_map[pid].hand)
+		player = self.game.players_map.get(pid)     # a spectator has no hand
+		return proto.hand_to_list(player.hand) if player else []
 
 	def _broadcast_lobby(self):
 		players = [self.game.players_map[pid].name for pid in self.game.players]
 		for s in self.sessions.values():
 			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS, "colors": self._colors(), "host": self._host_name(),
-				"points_to_win": self.point_threshold})
+				"points_to_win": self.point_threshold, "spectators": self._spectator_names()})
+
+	def _spectator_names(self):
+		return [s.name for s in self.sessions.values() if s.spectator]
 
 	def _send_state(self, session):
 		game = self.game
@@ -438,6 +566,8 @@ class Server:
 			"phase": PHASE[game.state],
 			"pid": session.pid,
 			"players": [game.players_map[pid].name for pid in game.players],
+			"spectators": self._spectator_names(),
+			"spectator": session.spectator,
 			"colors": self._colors(),
 			"host": self._host_name(),
 			"pace": self.pace,
@@ -583,7 +713,8 @@ class Server:
 		self._cancel_timer()
 		self._turn_serial += 1
 
-		old = [self.sessions[pid] for pid in self.game.players]
+		old = list(self.sessions.values())
+		host = self.sessions.get(self.host_pid)
 		keep = [s for s in old if s.conn is not None]   # bots are connections too, a dead one is dropped
 		for s in old:
 			if s not in keep:
@@ -593,14 +724,25 @@ class Server:
 		self.game = GameController(self.point_threshold)
 		self.sessions = {}
 		for s in keep:
+			if s.spectator:
+				self.sessions[s.pid] = s
+				continue
 			player = self.game.add_player(s.name, AGENT if s.is_bot else HUMAN)
 			s.pid = player.id  # pids are not reused, so clients learn the new one from the "state" below
 			self.sessions[s.pid] = s
 			self.game.public_state.colors[s.pid] = s.color
+		self.host_pid = host.pid if host in keep else None
+
+		for s in keep:      # spectators who asked for a seat during the game
+			if s.spectator and s.want_play:
+				error = self._seat(s)
+				if error:
+					s.want_play = False
+					s.push({"type": "notice", "text": "No seat for you: %s" % error})
 
 		self._ensure_host()
 		log.info("Game ended, back in the lobby with %s", ", ".join(s.name for s in keep) or "nobody")
-		for s in keep:
+		for s in list(self.sessions.values()):
 			self._send_state(s)
 		self._notice("The host ended the game, back in the lobby")
 		self._broadcast_lobby()
@@ -652,12 +794,16 @@ class Server:
 		return {s.name for s in self.sessions.values()}
 
 	def _spawn_bot(self, kind):
-		wire_kind, prefix = BOT_KINDS[kind]
+		wire_kind = BOT_KINDS[kind]
 		taken = self._session_names() | set(self.bots)
-		number = 1
-		while "%s%d" % (prefix, number) in taken:
-			number += 1
-		name = "%s%d" % (prefix, number)
+		free = [n for n in BOT_NAMES if "%s (%s)" % (n, kind) not in taken]
+		if free:
+			name = "%s (%s)" % (random.choice(free), kind)
+		else:
+			number = 1
+			while "Bot%d (%s)" % (number, kind) in taken:
+				number += 1
+			name = "Bot%d (%s)" % (number, kind)
 		host, port = self.address
 		proc = subprocess.Popen(
 			[sys.executable, BOT_SCRIPT, name, "--kind", wire_kind, "--host", host, "--port", str(port)],
@@ -677,7 +823,10 @@ class Server:
 			print("(no players)")
 		for s in self.sessions.values():
 			status = "bot" if s.is_bot else ("connected" if s.conn else "disconnected")
-			print("%d  %-20s %s  points=%d" % (s.pid, s.name, status, self.game.players_map[s.pid].points))
+			if s.spectator:
+				print("%d  %-20s %s  watching" % (s.pid, s.name, status))
+			else:
+				print("%d  %-20s %s  points=%d" % (s.pid, s.name, status, self.game.players_map[s.pid].points))
 
 	# raw reads + our own line splitting: sys.stdin.readline() buffers internally, so with several
 	# lines arriving at once (paste, pipes) the loop would not be woken up for the later ones

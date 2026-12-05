@@ -203,10 +203,8 @@ class Scenes:
 			cards = {}       # pid -> (sprite, face it had in the hand)
 
 			def stage(i, pid):
-				if staged == "seats" and not single:
-					sx, sy = L.seat[pid]
-					ax, ay = L.aim[pid]
-					return sx + (ax - sx) * 0.3, sy + (ay - sy) * 0.3
+				if staged == "seats":      # over the middle of their own mat, like a peek or an accusation
+					return L.mat_center(pid)
 				return L.cx + (i - (n - 1) / 2) * gap, L.cy
 
 			def value_of(pid):
@@ -231,7 +229,7 @@ class Scenes:
 						self.sprites.append(s)
 					v = value_of(pid)
 					face = v if v is not None and pid not in secret else s.key
-					return self.move(s, face, stage(i, pid), big_h * (1.2 if single else 1), 0.7)
+					return self.move(s, face, stage(i, pid), big_h * (1.2 if single and staged != "seats" else 1), 0.7)
 				return Lazy(b)
 
 			def to_pile(pid):
@@ -353,6 +351,10 @@ class Scenes:
 			hand = t.hands.get(target) or []
 			if not hand:
 				return Wait(0)
+			if target == t.me:
+				# my own card is already face up for me and I know what the guess is: nothing to build up. A hit
+				# just sends the card to my pile, a miss shows nothing
+				return self.to_discard(target, ev.guessed_value) if ev.guess_correct else Wait(0.4)
 			key = hand.pop()
 			t.shift[target].dx = 0.0
 			x, y = L.hand_xy(target, 0, 1)

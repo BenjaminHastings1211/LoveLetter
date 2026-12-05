@@ -85,7 +85,7 @@ class GuiClient(Client):
 			self.ui.post_now(self.ui.set_pace, msg["pace"])
 
 		if kind == "lobby":
-			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"], msg["host"], dict(self.colors), msg.get("points_to_win"))
+			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"], msg["host"], dict(self.colors), msg.get("points_to_win"), list(msg.get("spectators", [])))
 
 		elif kind == "chat" and msg.get("with_event"):
 			self._pending_say = msg      # shown with the event that comes right after it, not before its animation
@@ -105,7 +105,7 @@ class GuiClient(Client):
 			self._update(msg)
 			self.ui.post(self.ui.set_deal_label, {"lobby": "Start game", "round_over": "Next hand"}.get(msg["phase"]))
 			if msg["phase"] == "lobby":
-				self.ui.post(self.ui.show_lobby, list(msg["players"]), None, msg["host"], dict(self.colors), msg.get("points_to_win"))
+				self.ui.post(self.ui.show_lobby, list(msg["players"]), None, msg["host"], dict(self.colors), msg.get("points_to_win"), list(msg.get("spectators", [])))
 			else:
 				self.ui.post(self.ui.show_board, self.public, self.hand, self.pid)
 				self.ui.post(self.ui.log, "Synced with server (%s)" % msg["phase"])
@@ -146,7 +146,7 @@ class GuiClient(Client):
 				return False
 			self.pid = msg["pid"]
 			self.token = msg["token"]
-			self.ui.post(self.ui.joined, msg["name"], self.token, msg.get("host"))
+			self.ui.post(self.ui.joined, msg["name"], self.token, msg.get("host"), msg.get("spectator"))
 		elif msg["reply_to"] in self._chat_ids:
 			self._chat_ids.discard(msg["reply_to"])
 			if not msg["ok"]:
@@ -197,7 +197,7 @@ class App:
 		self._had_bubbles = False
 		self.fast = queue.Queue()  # things shown at once, not held back by animations (chat bubbles)
 		self.bubbles = {}          # seat key -> {"lines", "t0", "dur"}, one per player, the newest message wins
-		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=12)
+		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=bubbles.FONT_SIZE)
 		self.pending_card = None   # the card lifted but not played yet: click the dotted spot on your pile / top of your mat to play it
 		self.selected_card = None  # a card has been played (to the pile, on this screen only) and its target / guess is being picked
 		self._played_once = False  # has this player played a card yet (the "Play" hint on the spot is for the first time only)
@@ -368,16 +368,23 @@ class App:
 		text = bubbles.clip(text)
 		if key is None or not text:
 			return
-		self.bubbles[key] = {"lines": bubbles.wrap(text, self.bubble_font.measure), "t0": time.monotonic(), "dur": bubbles.duration(text)}
+		lines = bubbles.wrap(text, self.bubble_font.measure)
+		# player names in their colour, card names in the card colour (same words the log highlights)
+		colors = {n: CARD_FG for n in CARD_NAMES.values()}
+		colors.update({n: c for n, c in self.client.colors.items() if c})
+		runs = bubbles.line_runs(text, lines, bubbles.color_spans(text, colors))
+		self.bubbles[key] = {"lines": lines, "runs": runs, "t0": time.monotonic(), "dur": bubbles.duration(text)}
 		self.redraw()
 
 	def log_chat(self, name, color, text):
 		self.log(text, prefix=(name + ": ", (self._color_tag(color),) if color else ()), chat=True)
 
-	def joined(self, name, token, host):
+	def joined(self, name, token, host, spectator=False):
 		self.my_name = name
 		self.status.configure(text="Joined as %s" % name)
 		self.log("Joined as %s. To reclaim your seat after a disconnect: --token %s" % (name, token))
+		if spectator:
+			self.log("The game is already running, so you are watching. You can chat. /play takes a seat when the game is back in the lobby, /help lists commands.", "head")
 		if host:
 			self.log("You are the host. Type /start to start the game, /exit to go back to the lobby, /pace to speed up or slow down animations, /help for more.", "head")
 
@@ -419,7 +426,7 @@ class App:
 		text = c.create_text(x, y - L.card_h / 2 - 16, text=self.deal_label, fill=ACCENT, font=("Helvetica", 15, "bold"))
 		c.addtag_withtag("deck", text)
 
-	def show_lobby(self, players, max_players, host=None, colors=None, points_to_win=None):
+	def show_lobby(self, players, max_players, host=None, colors=None, points_to_win=None, spectators=()):
 		if self.table.names and not self.table.in_lobby:   # coming back from a game the host ended
 			self.clear_turn()
 		# the table is up already: a seat for everyone who has joined and the deck where it will be dealt from,
@@ -431,7 +438,8 @@ class App:
 		self.sprites.clear()
 		self.redraw()
 		count = "%d/%d" % (len(players), max_players) if max_players else str(len(players))
-		self.status.configure(text="Lobby (%s): %s" % (count, ", ".join(players)))
+		watching = "   Watching: %s" % ", ".join(spectators) if spectators else ""
+		self.status.configure(text="Lobby (%s): %s%s" % (count, ", ".join(players), watching))
 		self.info.configure(text="Waiting for %s to start the game" % (host or "the host"))
 		self.log("Lobby: %s%s" % (", ".join(players), "  (first to %d)" % points_to_win if points_to_win else ""))
 
@@ -560,9 +568,8 @@ class App:
 			name = t.names.get(pid, "?")
 			if len(name) > 14:
 				name = name[:13] + "…"
-			alive = t.alive.get(pid, True)
 			color = (t.colors.get(pid) or FG)
-			c.create_text(x0 + 14, y, text=name, anchor="w", fill=color if alive else MUTED, font=("Helvetica", 12, "bold" if pid == t.me else "normal"))
+			c.create_text(x0 + 14, y, text=name, anchor="w", fill=color, font=("Helvetica", 12, "bold" if pid == t.me else "normal"))
 			f = t.flash[pid].v if pid in t.flash else 0.0
 			sx, sy = L.board_score_xy(pid)
 			c.create_text(sx, sy, text=str(t.shown_points.get(pid, 0)), anchor="center",
@@ -603,7 +610,7 @@ class App:
 			c.create_image(cx, cy, image=img, tags=tag)
 
 	def layout(self):
-		return Layout(self.canvas.winfo_width(), self.canvas.winfo_height(), self.table.order(), self.table.me, self.table.shown_points)
+		return Layout(self.canvas.winfo_width(), self.canvas.winfo_height(), self.table.order(), self.table.me, self.table.shown_points, self.table.board_rank)
 
 	def redraw(self):
 		c = self.canvas
@@ -649,7 +656,7 @@ class App:
 			if tags:
 				label += "\n" + ", ".join(tags)
 			px, py = L.plate_xy(pid)
-			txt = c.create_text(px, py, text=label, fill=(t.colors.get(pid) or FG) if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
+			txt = c.create_text(px, py, text=label, fill=t.colors.get(pid) or FG, font=("Helvetica", 12, "bold"), justify="center")
 			items.append(txt)
 
 			# discards: oldest at the back, each newer card offset on top
@@ -731,7 +738,7 @@ class App:
 			line_h = self.bubble_font.metrics("linespace")
 			size = (max(self.bubble_font.measure(s) for s in b["lines"]) + 2 * bubbles.PAD, line_h * len(b["lines"]) + 2 * bubbles.PAD)
 			box = bubbles.place(L.mat(key), size, (W, H))
-			bubbles.draw(c, b["lines"], line_h, box, ph[0], ph[1], TABLE)
+			bubbles.draw(c, b["lines"], line_h, box, ph[0], ph[1], TABLE, runs=b.get("runs"), measure=self.bubble_font.measure)
 
 
 	def end_round(self, text, game_over):

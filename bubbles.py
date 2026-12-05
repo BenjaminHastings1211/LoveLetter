@@ -5,8 +5,9 @@ draw() puts one on a canvas.
 """
 
 MAX_CHARS = 120
-WRAP_W = 220          # widest a bubble's text gets, px
-PAD = 9
+WRAP_W = 300          # widest a bubble's text gets, px
+FONT_SIZE = 16
+PAD = 12
 TAIL = 12
 MARGIN = 6            # keeps a bubble this far inside the canvas
 POP_IN = 0.2          # seconds
@@ -48,6 +49,42 @@ def wrap(text, measure, width=WRAP_W):
 	if line:
 		lines.append(line)
 	return lines or [""]
+
+
+def color_spans(text, colors):
+	"""[(start, end, colour)] for every occurrence of a key of `colors` (names) in text, whole words only, longest first."""
+	import re
+	if not colors:
+		return []
+	pattern = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(re.escape(n) for n in sorted(colors, key=len, reverse=True)))
+	return [(m.start(), m.end(), colors[m.group()]) for m in pattern.finditer(text)]
+
+
+def line_runs(text, lines, spans):
+	"""Cut each wrapped line of `text` into runs [(str, colour or None)] following `spans`. wrap() only ever drops the
+	spaces at a line break, so the lines can be found again in order."""
+	paint = [None] * len(text)
+	for a, b, color in spans:
+		for i in range(a, b):
+			paint[i] = color
+	out, pos = [], 0
+	for line in lines:
+		while pos < len(text) and text[pos] == " " and not line.startswith(" "):
+			pos += 1
+		runs = []
+		for ch, color in zip(line, paint[pos:pos + len(line)] or [None] * len(line)):
+			if runs and runs[-1][1] == color:
+				runs[-1][0] += ch
+			else:
+				runs.append([ch, color])
+		out.append([(t, c) for t, c in runs])
+		pos += len(line)
+	return out
+
+
+def ink_for(color):
+	"""A player or card colour darkened so that it reads on the white bubble."""
+	return mix(color, "#000000", 0.4)
 
 
 def _back_out(t):
@@ -104,7 +141,7 @@ def _round_rect(c, x0, y0, x1, y1, r, **kw):
 	return c.create_polygon(pts, smooth=True, **kw)
 
 
-def draw(c, lines, line_h, box, scale, fade, table_color, font_name="Helvetica", font_size=12):
+def draw(c, lines, line_h, box, scale, fade, table_color, font_name="Helvetica", font_size=FONT_SIZE, runs=None, measure=None):
 	"""Draw one bubble. box is place()'s result; it is scaled about its tail (or its corner) by `scale`."""
 	x0, y0, x1, y1, tip = box
 	ox, oy = tip if tip else (x0, y1)
@@ -127,4 +164,14 @@ def draw(c, lines, line_h, box, scale, fade, table_color, font_name="Helvetica",
 		c.create_polygon(pts, fill=fill, outline="")
 	size = round(font_size * scale)
 	if size >= 8 and fade < 0.9:
-		c.create_text((bx0 + bx1) / 2, (by0 + by1) / 2, text="\n".join(lines), fill=ink, font=(font_name, size), justify="center")
+		if runs and measure:       # coloured words: every run is its own text item, a line centred on the bubble
+			k = size / font_size
+			cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
+			for i, line in enumerate(runs):
+				y = cy + (i - (len(runs) - 1) / 2) * line_h * scale
+				x = cx - sum(measure(t) for t, _ in line) * k / 2
+				for t, color in line:
+					c.create_text(x, y, text=t, anchor="w", fill=mix(ink_for(color), table_color, fade) if color else ink, font=(font_name, size))
+					x += measure(t) * k
+		else:
+			c.create_text((bx0 + bx1) / 2, (by0 + by1) / 2, text="\n".join(lines), fill=ink, font=(font_name, size), justify="center")

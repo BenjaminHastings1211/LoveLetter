@@ -6,12 +6,13 @@ client -> server (every command may carry an "id" which is echoed back in the re
 	{"id":2, "cmd":"play", "card_index":0, "target":1, "guess":3}
 	{"id":3, "cmd":"sync"}                               # ask for a full state resync
 	{"id":4, "cmd":"ping"}
-	{"id":5, "cmd":"chat", "text":"hi"}                  # "/start", "/exit", "/help" are host commands, only the server sees them
+	{"id":5, "cmd":"chat", "text":"hi"}                  # "/start", "/exit", ... are host commands, "/watch", "/play", "/help" are for everyone; only the server sees them
+	                                                     # (a join while a game runs, or into a full lobby of humans, seats you as a spectator: the join reply and "state" say "spectator":true, your pid is negative; spectators may chat)
 
 server -> client:
 	{"reply_to":1, "ok":true, ...}                       # answer to a command
 	{"reply_to":2, "ok":false, "error":"..."}
-	{"type":"lobby", "players":[...], "colors":{name:"#rrggbb"}, "host":name, "points_to_win":n, "seq":n}           # pushed messages carry a per-connection "seq"
+	{"type":"lobby", "players":[...], "spectators":[names], "colors":{name:"#rrggbb"}, "host":name, "points_to_win":n, "seq":n}           # pushed messages carry a per-connection "seq"
 	{"type":"state", "pack":{...}, "phase":..., "public":..., "hand":[...]}   # full sync (join / reconnect / sync)
 	{"type":"round_start", "public":..., "hand":[...]}
 	{"type":"turn", "hand":[...], "public":..., "legal_actions":[...], "timeout":s}
