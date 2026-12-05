@@ -22,6 +22,8 @@ from GameController import (
 	GameController, GameError, HUMAN, AGENT, LOBBY, PLAYING, ROUND_OVER, GAME_OVER, MAX_PLAYERS,
 )
 from TerminalRender import describe_round_result
+from HumanLogic import describe_event
+from Deck import CARD_NAMES
 
 log = logging.getLogger("server")
 
@@ -251,9 +253,30 @@ class Server:
 		if game.state == PLAYING and game.current_pid == session.pid:
 			self._start_turn_io()  # resend the turn and restart the timer
 
+	def _log_events(self, events):
+		names = self.game.public_state.names
+		for event in events:
+			for line in describe_event(names, event).splitlines():
+				log.info("%s", line)
+
+	def _log_round_start(self):
+		game = self.game
+		names = game.public_state.names
+		log.info("Round started with %s (deck: %d cards)", ", ".join(names[pid] for pid in game.players), len(game.deck))
+		for pid in game.players:
+			log.info("%s was dealt %s", names[pid], CARD_NAMES[game.players_map[pid].hand[0].value])
+
+	def _log_turn(self):
+		game = self.game
+		pid = game.current_pid
+		player = game.players_map[pid]
+		hand = [CARD_NAMES[c.value] for c in player.hand]
+		log.info("%s's turn: drew %s (hand: %s, deck: %d cards left)", player.name, hand[-1], ", ".join(hand), len(game.deck))
+
 	# called after every successful game.play()
 	def _publish(self, events):
 		self._cancel_timer()
+		self._log_events(events)
 		public = proto.public_to_dict(self.game.public_state)
 
 		for s in self.sessions.values():
@@ -268,6 +291,7 @@ class Server:
 		if self.game.state in (ROUND_OVER, GAME_OVER):
 			self._announce_round_over(public)
 		else:
+			self._log_turn()
 			self._start_turn_io()
 
 	def _announce_round_over(self, public):
@@ -280,7 +304,8 @@ class Server:
 				"game_over": game.state == GAME_OVER,
 			})
 
-		print(describe_round_result(game.round_result, game.public_state.names))
+		for line in describe_round_result(game.round_result, game.public_state.names).splitlines():
+			log.info("%s", line)
 		if game.state == GAME_OVER:
 			print("Game over. Restart the server to play again.")
 		else:
@@ -353,7 +378,8 @@ class Server:
 		public = proto.public_to_dict(game.public_state)
 		for s in self.sessions.values():
 			s.push({"type": "round_start", "public": public, "hand": self._hand(s.pid)})
-		print("Round started")
+		self._log_round_start()
+		self._log_turn()
 		self._start_turn_io()
 
 	def cmd_bot(self, name=None):
