@@ -48,6 +48,7 @@ DEFAULT_PACK = "batman"
 
 CARD_NAMES = {}   # value -> display name
 CARD_FRONTS = {}  # value -> front image, relative to the pack folder
+CARD_TEXT = {}    # value -> what the card does, shown when a player hovers it (optional in a pack)
 PACK = {"id": None, "back": None}
 
 
@@ -64,9 +65,12 @@ def load_pack(pack_id=DEFAULT_PACK):
 def set_pack(pack):
 	CARD_NAMES.clear()
 	CARD_FRONTS.clear()
+	CARD_TEXT.clear()
 	for k, card in pack["cards"].items():
 		CARD_NAMES[int(k)] = str(card["name"])
 		CARD_FRONTS[int(k)] = str(card["front"])
+		if card.get("description"):
+			CARD_TEXT[int(k)] = str(card["description"])
 	PACK["id"] = str(pack["id"])
 	PACK["back"] = str(pack["back"])
 
@@ -75,8 +79,12 @@ def pack_to_dict():
 	return {
 		"id": PACK["id"],
 		"back": PACK["back"],
-		"cards": {str(v): {"name": CARD_NAMES[v], "front": CARD_FRONTS[v]} for v in CARD_NAMES},
+		"cards": {str(v): {"name": CARD_NAMES[v], "front": CARD_FRONTS[v], **({"description": CARD_TEXT[v]} if v in CARD_TEXT else {})} for v in CARD_NAMES},
 	}
+
+
+def card_text(value):
+	return CARD_TEXT.get(value, "")
 
 
 def card_name(value):
