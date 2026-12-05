@@ -47,6 +47,7 @@ FLOW = "#9fb3c8"      # game flow lines in the log (chat stays plain white)
 TABLE = "#16603f"
 SEAT = "#124d33"
 SEAT_OUT = "#0d2f20"
+SEAT_HOVER = "#1a6a45"   # a mat under the pointer, a little lighter than SEAT
 
 SIDEBAR_W = 340
 
@@ -198,6 +199,9 @@ class App:
 		self.canvas = tk.Canvas(root, bg=TABLE, highlightthickness=0)
 		self.canvas.pack(side="left", fill="both", expand=True)
 		self.canvas.bind("<Configure>", lambda e: self.redraw())
+		self.canvas.bind("<Motion>", self._hover_move)
+		self.canvas.bind("<Leave>", lambda e: self._set_hover(None))
+		self.hover = None          # seat key the pointer is over, that mat is drawn a little lighter
 
 		wrap = SIDEBAR_W - 24
 		self.status = tk.Label(side, text="Connecting...", bg=BG, fg=ACCENT, font=("Helvetica", 15, "bold"), anchor="w", justify="left", wraplength=wrap)
@@ -397,6 +401,22 @@ class App:
 			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
 		return self.img_cache[k]
 
+	def _hover_move(self, e):
+		if not self.table.names:
+			return self._set_hover(None)
+		L = self.layout()
+		pad = 10      # the mats are drawn this much bigger than their box
+		for pid in L.ids:
+			x0, y0, x1, y1 = L.mat(pid)
+			if x0 - pad <= e.x <= x1 + pad and y0 - pad <= e.y <= y1 + pad:
+				return self._set_hover(pid)
+		self._set_hover(None)
+
+	def _set_hover(self, pid):
+		if pid != self.hover:
+			self.hover = pid
+			self.redraw()
+
 	def _draw_stack(self, L, x, y, count, h):
 		"""count face down cards piled up, the bottom one at (x, y), each one a little up and left of the last."""
 		c = self.canvas
@@ -475,7 +495,7 @@ class App:
 				outline, width = GOOD, 4
 			pad = 10
 			mx0, my0, mx1, my1 = L.mat(pid)
-			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=SEAT if alive else SEAT_OUT, outline=outline, width=width)
+			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=(SEAT_HOVER if pid == self.hover else SEAT) if alive else SEAT_OUT, outline=outline, width=width)
 			c.tag_lower(bg)
 			if target_cb:
 				for it in items + [bg]:
