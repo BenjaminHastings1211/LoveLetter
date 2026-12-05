@@ -1,10 +1,11 @@
-from Deck import init_deck, CARD_NAMES
+import random
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+from typing import Dict, List, Optional, Tuple
+
+from Deck import init_deck
 from HumanLogic import Human
 from AgentLogic import Agent
-from random import randint
-
-from TerminalRender import print_board
-import os
 
 HUMAN = 0
 AGENT = 1
@@ -12,22 +13,66 @@ AGENT = 1
 MIN_PLAYERS = 2
 MAX_PLAYERS = 4
 
-PRE_ROUND = 0
-PLAYING = 1
-GAME_OVER = 2
+# game states
+LOBBY = 0        # players may join / leave, no round has been played
+PLAYING = 1      # a round is in progress, waiting on current_pid to play()
+ROUND_OVER = 2   # round finished, call start_round() for the next one
+GAME_OVER = 3    # someone reached the point threshold
 
+
+class GameError(Exception):
+	pass
+
+
+class IllegalAction(GameError):
+	pass
+
+
+# A single move: which card (index into the hand), plus target / guess if the card needs them
+@dataclass(frozen=True)
+class Action:
+	card_index: int
+	target: Optional[int] = None
+	guess: Optional[int] = None
+
+
+@dataclass
 class Event:
-	def __init__(self):
-		self.pid = None
-		self.target_pid = None
-		self.card_value = None
-		self.guessed_value = None
-		self.guess_correct = None
-		self.discard = None
-		self.discard_by = None
-		self.revealed_value = None
-		self.swap = False
-		self.eliminated = None
+	pid: Optional[int] = None
+	target_pid: Optional[int] = None
+	card_value: Optional[int] = None
+	guessed_value: Optional[int] = None
+	guess_correct: Optional[bool] = None
+	discard: Optional[int] = None
+	discard_by: Optional[int] = None
+	revealed_value: Optional[int] = None
+	swap: bool = False
+	eliminated: Optional[int] = None
+
+	# only the player that played the card may see what it revealed.
+	# returns a copy, the original is never mutated.
+	def redacted_for(self, viewer_pid):
+		if self.revealed_value is not None and viewer_pid != self.pid:
+			return replace(self, revealed_value=None)
+		return self
+
+
+@dataclass
+class RoundResult:
+	winners: List[int]
+	reason: str                                   # last_standing | high_card | discard_sum | shared | none
+	showdown: Dict[int, int] = field(default_factory=dict)  # pid -> card value, only if nobody won by elimination
+	game_winner: Optional[int] = None
+
+
+# everything a single player is allowed to see when making a decision
+@dataclass(frozen=True)
+class PlayerView:
+	pid: int
+	hand: Tuple
+	public: "PublicGameState"
+	legal_actions: Tuple[Action, ...]
+
 
 # everything in this obj is free game for people to use for decision making
 class PublicGameState:
@@ -40,27 +85,28 @@ class PublicGameState:
 		self.protected = {}      # pid -> bool
 		self.points = {}         # pid -> int
 		self.names = {}
+		self.colors = {}         # pid -> "#rrggbb", set by the server, survives rounds
 
 		self.discards_by_player = {}  # pid -> [card_type,...]
 		self.discard_pile = []        # [card_type,...]
 
 	def reset_round(self, players_ids, player_name_map, point_map, deck_size):
-		self.cards_remaining = deck_size # cards already burned
+		self.cards_remaining = deck_size
+		self.turn_player_id = None
 		self.alive.clear()
 		self.protected.clear()
 		self.points.clear()
+		self.names.clear()
 		self.discards_by_player.clear()
 		self.discard_pile.clear()
 
-		player_count = 0
 		for pid in players_ids:
 			self.alive[pid] = True
 			self.protected[pid] = False
 			self.points[pid] = point_map[pid]
 			self.names[pid] = player_name_map[pid]
 			self.discards_by_player[pid] = []
-			player_count +=  1
-		self.players_remaining = player_count
+		self.players_remaining = len(players_ids)
 
 	def update_turn(self, player_id, deck_size):
 		self.turn_player_id = player_id
@@ -78,418 +124,348 @@ class PublicGameState:
 		self.discard_pile.append(card_value)
 		self.discards_by_player[player_id].append(card_value)
 
+	# independent copy, safe to hand to players / clients
+	def snapshot(self):
+		return deepcopy(self)
+
+
 class GameController:
-	def __init__(self, point_threshold=7):
+	"""
+	Pure game logic, no I/O. Flow:
+
+		game.start_round()
+		while game.state == PLAYING:
+			pid = game.current_pid
+			view = game.view_for(pid)           # what that player may see
+			events = game.play(pid, action)     # action must be in view.legal_actions
+		game.round_result                       # set once the round is over
+	"""
+
+	def __init__(self, point_threshold=7, rng=None):
 		self.point_threshold = point_threshold
-		self.players = []
-		self.players_map = {}
-		self.player_count = 0
-		self.player_id_indexer = 0
-		self.deck = init_deck(self.resolve_card_action)
+		self.rng = rng if rng is not None else random.Random()
+
+		self.players = []        # pids in seat order
+		self.players_map = {}    # pid -> Player
+		self._taken_names = set()
+		self._next_pid = 0
+
+		self.deck = init_deck(self.rng)
+		self.burned_card = None
 
 		self.turn_index = 0
-		self.game_state = PRE_ROUND
+		self.current_pid = None
+		self.state = LOBBY
 		self.public_state = PublicGameState()
+		self.round_result = None
+		self.game_winner = None
 
-		self.player_name_dup = {}
+		self._handlers = {
+			1: self._play_1, 2: self._play_2, 3: self._play_3, 4: self._play_4,
+			5: self._play_5, 6: self._play_6, 7: self._play_7, 8: self._play_8,
+		}
 
-		self.card_handlers = [self.resolve_card_1,self.resolve_card_2,self.resolve_card_3,self.resolve_card_4,self.resolve_card_5,self.resolve_card_6,self.resolve_card_7,self.resolve_card_8]
+	@property
+	def player_count(self):
+		return len(self.players)
 
-	def add_player(self, player_name, type = HUMAN):
+	# ------------------------------------------------------------------ lobby
+
+	def add_player(self, player_name, type=HUMAN):
+		if self.state != LOBBY:
+			raise GameError("Cannot add player once the game has started")
 		if self.player_count >= MAX_PLAYERS:
-			print("Too many players, MAX = %d"%MAX_PLAYERS)
-			return None
-
-		if self.game_state != PRE_ROUND:
-			print("Cannot add player while game on going")
-			return None
-
-		if player_name in self.player_name_dup:
-			print("Player '%s' already exists"%player_name)
-			return None
+			raise GameError("Too many players, MAX = %d" % MAX_PLAYERS)
+		if player_name in self._taken_names:
+			raise GameError("Player '%s' already exists" % player_name)
 
 		if type == HUMAN:
-			player = Human(player_name, self.player_id_indexer)
+			player = Human(player_name, self._next_pid)
 		else:
-			player = Agent(player_name, self.player_id_indexer)
+			player = Agent(player_name, self._next_pid)
 
-		self.player_name_dup[player_name] = 1
+		self._next_pid += 1  # ids are never reused
+		self._taken_names.add(player_name)
 		self.players_map[player.id] = player
 		self.players.append(player.id)
-		self.player_count += 1
-		self.player_id_indexer += 1
 
 		return player
 
 	def remove_player(self, player_id):
-		if self.game_state != PRE_ROUND:
-			print("Cannot remove player while game is on going")
-			return False
-
+		if self.state != LOBBY:
+			raise GameError("Cannot remove player once the game has started")
 		if player_id not in self.players_map:
-			print("Player '%s' not at table"%(player.name))
-			return False
+			raise GameError("Player '%s' not at table" % player_id)
 
-		player_index = None
-		for p_idx in range(self.player_count):
-			if self.players[p_idx] == player:
-				player_index = p_idx
+		player = self.players_map.pop(player_id)
+		self._taken_names.discard(player.name)
+		self.players.remove(player_id)
 
+	# ------------------------------------------------------------------ rounds
 
-		del self.player_name_dup[player_name]
-		del self.players_map[player_id]
-		self.players.pop(player_index)
-		self.player_count -= 1
-
-		return True
-
-	def round_begin(self):
-		# we need min players
+	def start_round(self):
+		if self.state not in (LOBBY, ROUND_OVER):
+			raise GameError("Cannot start a round right now")
 		if self.player_count < MIN_PLAYERS:
-			print("Too few players to start, MIN = %d"%MIN_PLAYERS)
-			return False
+			raise GameError("Too few players to start, MIN = %d" % MIN_PLAYERS)
 
-		# reset players
 		for player in self.players_map.values():
 			player.round_init()
 
-		# reset deck
 		self.deck.shuffle()
 
-		# define starting player
-		self.turn_index = randint(0, self.player_count - 1)
-
-		self.game_state = PLAYING
-
-		# deal cards 
-		# burn top card
-		burn_count = 1
+		# the first burned card is kept aside, it is what a Poison Ivy draws if the deck runs dry
+		self.burned_card = self.deck.draw()
 		if self.player_count == 2:
-			burn_count += 3
+			for _ in range(3):
+				self.deck.draw()
 
-		for i in range(burn_count):
-			self.deck.draw()
-
-		for player in self.players_map.values():
-			player.deal_card(self.deck.draw())
-
-
-		# initalize public state
-		points = {}
-		names = {}
 		for pid in self.players:
-			names[pid] = self.players_map[pid].name
-			points[pid] = self.players_map[pid].points
+			self.players_map[pid].deal_card(self.deck.draw())
+
+		names = {pid: self.players_map[pid].name for pid in self.players}
+		points = {pid: self.players_map[pid].points for pid in self.players}
 		self.public_state.reset_round(self.players, names, points, len(self.deck))
 
-	def handle_next_turn(self):
-		if self.public_state.players_remaining <= 1 or len(self.deck) == 0:
-			return True
+		self.round_result = None
+		self.state = PLAYING
 
-		current_pid = -1
-		turn_index = self.turn_index
-		while current_pid == -1:
-			turn_index = (turn_index + 1) % self.player_count
-			current_pid = self.players[turn_index]
-			if not self.public_state.alive[current_pid]:
-				current_pid = -1
+		# start one seat before the random starter, _begin_turn advances onto them
+		self.turn_index = (self.rng.randrange(self.player_count) - 1) % self.player_count
+		self._begin_turn()
 
-		self.turn_index = turn_index
+	def _round_is_over(self):
+		return self.public_state.players_remaining <= 1 or len(self.deck) == 0
 
-		# get the card to play which in turn should do the action
-		current_pid = self.players[self.turn_index]
-		player = self.players_map[current_pid]
+	def _begin_turn(self):
+		if self._round_is_over():
+			self._finish_round()
+			return
 
+		# next living player in seat order (at least 2 are alive here)
+		while True:
+			self.turn_index = (self.turn_index + 1) % self.player_count
+			pid = self.players[self.turn_index]
+			if self.public_state.alive[pid]:
+				break
 
-		player.deal_card(self.deck.draw())
+		self.current_pid = pid
+		self.players_map[pid].deal_card(self.deck.draw())
+		self.public_state.update_turn(pid, len(self.deck))
 
+	def _finish_round(self):
+		ps = self.public_state
+		alive = [pid for pid in self.players if ps.alive[pid]]
+		showdown = {}
 
-		self.public_state.update_turn(self.turn_index, len(self.deck))
-
-
-
-		# os.system('clear')
-		if (player.type == "Human"):
-			print_board(self.public_state, viewer_pid=current_pid, viewer_hand=player.hand)
-
-		player.choose_card(self.public_state)
-
-		# this will return after the card and all required actions have been properly handled
-
-		return False
-
-	def round_end(self):
-		self.game_state = PRE_ROUND
-
-		winners = []
-
-		if self.public_state.players_remaining == 1:
-			# win by remainder
-			for pid, is_alive in self.public_state.alive.items():
-				if is_alive:
-					winners.append(pid)
-					break
+		if len(alive) <= 1:
+			winners = alive
+			reason = "last_standing" if alive else "none"
 		else:
-			# win by highest card
-			print("out of cards, tie breaker")
-			pid_and_card = []
-			best_card_value = 0
-			for pid, is_alive in self.public_state.alive.items():
-				if is_alive:
-					hand = self.players_map[pid].hand
-					if self.players_map[pid].cards_in_hand:
-						print(pid, "has a cards")
-						card_value = hand.pop()
-						best_card_value = max(best_card_value, card_value.value)
-						pid_and_card.append((pid, card_value.value))
+			# highest card in hand wins
+			showdown = {pid: self.players_map[pid].hand[0].value for pid in alive}
+			best = max(showdown.values())
+			winners = [pid for pid in alive if showdown[pid] == best]
+			reason = "high_card"
 
-			tied_pid = []
-			for pid, hand in pid_and_card:
-				if best_card_value == hand:
-					tied_pid.append(pid)
-			print("%d players tied on cards in hand"%len(tied_pid))
-			if len(tied_pid) == 1:
-				winners.append(tied_pid[0])
+			if len(winners) > 1:
+				# then highest sum of discards
+				sums = {pid: sum(ps.discards_by_player[pid]) for pid in winners}
+				best_sum = max(sums.values())
+				winners = [pid for pid in winners if sums[pid] == best_sum]
+				reason = "discard_sum" if len(winners) == 1 else "shared"
+
+		for pid in winners:
+			self.players_map[pid].points += 1
+			ps.points[pid] = self.players_map[pid].points
+
+		self.game_winner = self._get_winner()
+		self.round_result = RoundResult(winners, reason, showdown, self.game_winner)
+		self.current_pid = None
+		ps.turn_player_id = None
+		self.state = GAME_OVER if self.game_winner is not None else ROUND_OVER
+
+	# pid of the player with the most points at/over the threshold, None if nobody or a tie
+	def _get_winner(self):
+		best = max(p.points for p in self.players_map.values())
+		if best < self.point_threshold:
+			return None
+		leaders = [p.id for p in self.players_map.values() if p.points == best]
+		return leaders[0] if len(leaders) == 1 else None
+
+	# ------------------------------------------------------------------ queries
+
+	def public_snapshot(self):
+		return self.public_state.snapshot()
+
+	def view_for(self, pid):
+		return PlayerView(
+			pid=pid,
+			hand=tuple(self.players_map[pid].hand),
+			public=self.public_snapshot(),
+			legal_actions=tuple(self.legal_actions(pid)),
+		)
+
+	def legal_actions(self, pid):
+		if self.state != PLAYING or pid != self.current_pid:
+			return []
+
+		ps = self.public_state
+		hand = self.players_map[pid].hand
+		values = [card.value for card in hand]
+
+		# Harley Quinn must be played if you also hold Poison Ivy or Two Face
+		forced_7 = 7 in values and (5 in values or 6 in values)
+
+		# every card in hand is offered, also when both are the same value (either one can be picked)
+		actions = []
+		for idx, card in enumerate(hand):
+			if forced_7 and card.value != 7:
+				continue
+
+			if card.value in (1, 2, 3, 6):
+				targets = ps.get_targetable_players(False)
+			elif card.value == 5:
+				targets = ps.get_targetable_players(True)  # may target yourself
 			else:
-				# more tie breaker
-				sums = []
-				best_sum = 0
-				for pid in tied_pid:
-					card_sum = 0
-					for card in self.public_state.discards_by_player[pid]:
-						card_sum += card
-					best_sum = max(card_sum, best_sum)
-					sums.append((pid, card_sum))
+				targets = []
 
-				tied_pid = []
-				for pid, card_sum in sums:
-					if card_sum == best_sum:
-						tied_pid.append(pid)
-				print("%d players tied on discard sum"%len(tied_pid))
-				if len(tied_pid) == 1:
-					winners.append(tied_pid[0])
-
-				else:
-					#many winners
-					for pid in tied_pid:
-						winners.append(pid)
-
-		# give all winners points
-		for winner_pid in winners:
-			print("%s Won the round!"%self.public_state.names[winner_pid])
-			self.players_map[winner_pid].points += 1
-			self.public_state.points[winner_pid] = self.players_map[winner_pid] 
-
-		# determine round winner
-		game_winner = self.get_winner()
-		if game_winner is not None:
-			print(game_winner.name, "Wins the game")
-			return True
-
-		return False
-
-	def get_winner(self):
-		for player in self.players_map.values():
-			if player.points >= self.point_threshold:
-				return player
-		return None
-
-	'''
-	we should assume the action
-	'''
-
-	def resolve_card_action(self, pid, card_value):
-		# add to discard
-		event = Event()
-		event.pid = pid
-		event.card_value = card_value
-
-		# TODO: i need to return true or false weather the action is allowed, cause if you can make a legal play you must
-		# so return false if no target?
-
-		# discard card in public state
-		# remove it from players hand
-		self.public_state.use_card(pid, card_value);
-
-
-		# call card resolving function
-
-		self.card_handlers[card_value - 1](pid, event)
-
-		# check if 8 was discarded and nobody was eliminated, in this case eliminated them
-		if event.discard and event.discard == 8 and event.eliminated is None:
-			event.eliminated = event.discard_by
-			self.public_state.alive[event.discard_by] = False
-			self.public_state.players_remaining -= 1
-
-		# alert all players of the event
-		revealed_value = event.revealed_value
-		for player_id, player in self.players_map.items():
-			# if there is a revealed card only share it with the pid who played relevant card
-			if revealed_value is not None and player_id != pid:
-				event.revealed_value = None
-				player.process_event(self.public_state, event)
-				event.revealed_value = revealed_value
+			# no valid target: the card is still played, it just does nothing
+			if not targets:
+				actions.append(Action(idx))
+			elif card.value == 1:
+				for target in targets:
+					for guess in range(2, 9):  # cannot guess Batman
+						actions.append(Action(idx, target, guess))
 			else:
-				player.process_event(self.public_state, event)
+				for target in targets:
+					actions.append(Action(idx, target))
 
+		return actions
 
+	# ------------------------------------------------------------------ playing
 
-	def resolve_card_1(self, pid, event):
-		target_id = self.players_map[pid].choose_target(self.public_state, 1)
-		if target_id == -1: # no target
-			return True
-		guess_value = self.players_map[pid].guess_player_hand(self.public_state, target_id)
+	def play(self, pid, action):
+		if self.state != PLAYING:
+			raise GameError("No round in progress")
+		if pid != self.current_pid:
+			raise IllegalAction("It is not player %s's turn" % pid)
+		if action not in self.legal_actions(pid):
+			raise IllegalAction("Illegal action %s" % (action,))
 
-		event.target_pid = target_id
-		event.guessed_value = guess_value
+		player = self.players_map[pid]
+		card = player.hand.pop(action.card_index)
 
-		# check their hand
-		targets_value = self.players_map[target_id].hand[0].value
-		event.guess_correct = guess_value == targets_value
+		event = Event(pid=pid, card_value=card.value)
+		self.public_state.use_card(pid, card.value)
+		self._handlers[card.value](pid, action, event)
+
+		if self._round_is_over():
+			self._finish_round()
+		else:
+			self._begin_turn()
+
+		return [event]
+
+	# ------------------------------------------------------------------ helpers
+
+	# remove the card a player is holding and put it on the public discard
+	def _discard_hand(self, pid, event):
+		hand = self.players_map[pid].hand
+		if not hand:
+			return
+		value = hand.pop().value
+		self.public_state.use_card(pid, value)
+		event.discard = value
+		event.discard_by = pid
+
+	def _eliminate(self, pid, event):
+		self._discard_hand(pid, event)
+		event.eliminated = pid
+		self.public_state.alive[pid] = False
+		self.public_state.players_remaining -= 1
+
+	def _draw_replacement(self):
+		card = self.deck.draw()
+		if card is None:
+			# deck ran dry, take the card burned at the start of the round
+			card = self.burned_card
+			self.burned_card = None
+		return card
+
+	# ------------------------------------------------------------------ cards
+
+	def _play_1(self, pid, action, event):
+		if action.target is None:  # no target
+			return
+
+		target = self.players_map[action.target]
+		event.target_pid = action.target
+		event.guessed_value = action.guess
+
+		targets_value = target.hand[0].value
+		event.guess_correct = action.guess == targets_value
 		if event.guess_correct:
-			# batman wins
-			# target_id eliminated
-			self.public_state.alive[target_id] = False
-			event.eliminated = target_id
-			self.public_state.players_remaining -= 1
-			# move card to discard
-			event.discard = targets_value
-			event.discard_by = target_id
-			self.public_state.discard_pile.append(targets_value)
-			self.public_state.discards_by_player[target_id].append(targets_value)
-			self.players_map[target_id].hand.clear()
+			self._eliminate(action.target, event)
 			# give point if not 4
 			if targets_value != 4:
 				self.players_map[pid].points += 1
 				self.public_state.points[pid] = self.players_map[pid].points
 
-		return True
+	def _play_2(self, pid, action, event):
+		if action.target is None:
+			return
 
-	def resolve_card_2(self, pid, event):
-		target_id = self.players_map[pid].choose_target(self.public_state, 2);
-		if target_id == -1: # no target
-			return True
+		event.target_pid = action.target
+		event.revealed_value = self.players_map[action.target].hand[0].value
 
-		event.target_pid = target_id
-		event.revealed_value = self.players_map[target_id].hand[0].value
-		return True
+	def _play_3(self, pid, action, event):
+		if action.target is None:
+			return
 
-	def resolve_card_3(self, pid, event):
-		target_id = self.players_map[pid].choose_target(self.public_state, 3);
-		if target_id == -1: # no target
-			return True
-
-		event.target_pid = target_id
-
-		target_value = self.players_map[target_id].hand[0].value
+		event.target_pid = action.target
+		target_value = self.players_map[action.target].hand[0].value
 		player_value = self.players_map[pid].hand[0].value
 
 		if player_value > target_value:
-			# player wins
-			event.discard = target_value
-			event.discard_by = target_id
-			event.eliminated = target_id
-			self.public_state.alive[target_id] = False
-			self.public_state.players_remaining -= 1
-
-			self.public_state.discard_pile.append(target_value)
-			self.public_state.discards_by_player[target_id].append(target_value)
-			self.players_map[target_id].hand.clear()
-
+			self._eliminate(action.target, event)
 		elif player_value < target_value:
-			# target wins
-			event.discard = player_value
-			event.discard_by = pid
-			event.eliminated = pid
+			self._eliminate(pid, event)
+		# tie: nothing happens
 
-			self.public_state.alive[pid] = False
-			self.public_state.players_remaining -= 1
-
-			self.public_state.discard_pile.append(player_value)
-			self.public_state.discards_by_player[pid].append(player_value)
-			self.players_map[pid].hand.clear()
-
-
-		return True
-
-	def resolve_card_4(self, pid, event):
+	def _play_4(self, pid, action, event):
 		self.public_state.protected[pid] = True
-		return True
 
-	def resolve_card_5(self, pid, event):
-		target_id = self.players_map[pid].choose_target(self.public_state, 5);
-		if target_id == -1: # no target
-			return True
+	def _play_5(self, pid, action, event):
+		if action.target is None:
+			return
 
-		target_value = self.players_map[target_id].hand[0].value
-		self.players_map[target_id].cards_in_hand -= 1
-		self.players_map[target_id].hand.pop()
-
-		event.discard = target_value
-		event.discard_by = target_id
+		target_id = action.target
 		event.target_pid = target_id
 
-		self.public_state.discard_pile.append(target_value)
-		self.public_state.discards_by_player[target_id].append(target_value)
+		self._discard_hand(target_id, event)
+		if event.discard == 8:
+			# discarding the Joker eliminates you, and you do not draw
+			self._eliminate(target_id, event)
+		else:
+			self.players_map[target_id].deal_card(self._draw_replacement())
 
-		# draw
-		self.players_map[target_id].deal_card(self.deck.draw())
+	def _play_6(self, pid, action, event):
+		if action.target is None:
+			return
 
-		return True
-
-	def resolve_card_6(self, pid, event):
-		target_id = self.players_map[pid].choose_target(self.public_state, 6);
-		if target_id == -1: # no target
-			return True
-
-		# swap hands
-		event.target_pid = target_id
+		event.target_pid = action.target
 		event.swap = True
 
-		# do the card swapping
-		target_player = self.players_map[target_id]
 		player = self.players_map[pid]
+		target = self.players_map[action.target]
+		player.hand, target.hand = target.hand, player.hand
 
-		target_player_hand = target_player.hand.pop()
-		player_hand = player.hand.pop()
+	def _play_7(self, pid, action, event):
+		pass
 
-		target_player.hand.append(player_hand)
-		player.hand.append(target_player_hand)
-
-		return True
-
-	def resolve_card_7(self, pid, event):
-		return True
-
-	def resolve_card_8(self, pid, event):
-		# eliminate self
-		event.eliminated = pid
+	def _play_8(self, pid, action, event):
+		# playing it eliminates you, like any elimination you discard the card you still hold (the played card
+		# is already on the pile, so event.discard is that other card)
 		event.target_pid = pid
-		event.discard_by = pid
-		event.discard = 8
-		self.public_state.alive[pid] = False
-		self.public_state.players_remaining -= 1
-		return True
-
-if __name__ == '__main__':
-	game = GameController(7);
-
-	p1 = game.add_player("Ben", HUMAN)
-	p2 = game.add_player("Holdcraft", HUMAN)
-	# # p2 = game.add_player("Ryan", HUMAN)
-	# # p3 = game.add_player("Bob", HUMAN)
-	# game.add_player("Ryan", AGENT)
-	# game.add_player("Holdcraft", AGENT)
-	# game.add_player("Mitch", AGENT)
-
-	has_winner = False
-	while not has_winner:
-		os.system('clear')
-		game.round_begin()
-		is_over = False
-		while not is_over:
-			is_over = game.handle_next_turn()
-		has_winner = game.round_end()
-		input()
-
+		self._eliminate(pid, event)

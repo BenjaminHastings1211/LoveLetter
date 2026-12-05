@@ -1,0 +1,184 @@
+"""
+What the table looks like right now (Table) and where everything sits on the canvas (Layout).
+No Tk here. The GUI draws from a Table; animations change the Table step by step and
+finish by sync()ing it to the authoritative state from the server.
+"""
+
+CARD_ASPECT = 178 / 126      # sprite height / width
+
+
+class Shift:
+	"""Horizontal offset of one seat's hand, tweened to slide the remaining card when the hand size changes."""
+	def __init__(self):
+		self.dx = 0.0
+
+
+class Table:
+	def __init__(self):
+		self.me = None
+		self.names = {}
+		self.colors = {}       # pid -> "#rrggbb"
+		self.alive = {}
+		self.protected = {}
+		self.points = {}
+		self.turn = None
+		self.deck = 0
+		self.hands = {}        # pid -> [card value or "back"]
+		self.discards = {}     # pid -> [card value]
+		self.shift = {}        # pid -> Shift
+		self.aside = 0         # face-down pile set aside at the start of the round (burned card, plus 3 removed in a 2 player game)
+		self.aside_used = 0    # taken off the top of it since the round started
+		self.in_lobby = False  # waiting for the game to start: seats and a full deck, no points yet
+
+	def _copy_public(self, public, me):
+		self.me = me
+		self.names = dict(public.names)
+		self.colors = dict(public.colors)
+		self.alive = dict(public.alive)
+		self.protected = dict(public.protected)
+		self.points = dict(public.points)
+		self.turn = public.turn_player_id
+		self.deck = public.cards_remaining
+		self.shift = {p: Shift() for p in self.names}
+
+	def lobby(self, players, me, deck_total):
+		"""The table before the game starts: a seat per player in join order, the full deck in place.
+		The lobby only knows names, so those stand in for player ids until the round starts."""
+		self.__init__()
+		self.in_lobby = True
+		self.me = me
+		self.names = {n: n for n in players}
+		self.alive = {n: True for n in players}
+		self.protected = {n: False for n in players}
+		self.points = {n: 0 for n in players}
+		self.deck = deck_total
+		self.hands = {n: [] for n in players}
+		self.discards = {n: [] for n in players}
+		self.shift = {n: Shift() for n in players}
+
+	def sync(self, public, hand, me):
+		"""Snap to the real state (what the server says is true)."""
+		self.in_lobby = False
+		self._copy_public(public, me)
+		self.discards = {p: list(public.discards_by_player.get(p, [])) for p in self.names}
+		self.hands = {}
+		for p in self.names:
+			if not self.alive.get(p, True):
+				self.hands[p] = []
+			elif p == me:
+				self.hands[p] = [c.value for c in hand]
+			else:
+				self.hands[p] = ["back"] * (2 if self.turn == p else 1)
+		self.aside = max(0, (4 if len(self.names) == 2 else 1) - self.aside_used)
+
+	def begin_round(self, public, me, deck_total):
+		"""Empty table with a full deck, ready for the deal animation."""
+		self.in_lobby = False
+		self._copy_public(public, me)
+		self.turn = None
+		self.deck = deck_total
+		self.discards = {p: [] for p in self.names}
+		self.hands = {p: [] for p in self.names}
+		self.aside = 0
+		self.aside_used = 0
+		for p in self.names:       # nobody is out or protected until the deal is over
+			self.alive[p] = True
+			self.protected[p] = False
+
+	def order(self):
+		"""Player ids with the viewer first, then turn order."""
+		ids = list(self.names)
+		if self.me in ids:
+			i = ids.index(self.me)
+			ids = ids[i:] + ids[:i]
+		return ids
+
+
+class Layout:
+	def __init__(self, W, H, ids, me):
+		self.W, self.H, self.ids, self.me = W, H, ids, me
+		n = len(ids)
+		# every card on the table is the same size: hands (mine too), discard stacks, the deck, the set-aside pile
+		self.card_h = max(70, min(220, H * 0.17))
+		self.my_h = self.disc_h = self.back_h = self.pile_h = self.card_h
+		self.disc_w = self.card_w = self.card_h / CARD_ASPECT
+
+		# top and bottom seats keep room for their name plates, the rest of the table is spread between them
+		top = self.back_h / 2 + 64
+		bottom = H - (self.my_h / 2 + 64)
+		# the right edge is kept for the deck (middle) and the set-aside pile (top), the players share the rest
+		self.side = max(self.disc_w, self.pile_h / CARD_ASPECT) + 44
+		table_w = W - self.side
+		self.cx, self.cy = table_w / 2, (top + bottom) / 2
+		rx, ry = table_w * 0.38, (bottom - top) / 2
+		# The seats form a square (2 x 2), filled clockwise: you bottom left, the 1st other player above you,
+		# the 2nd to the right of them, the 3rd to the right of you. With only 2 players it is one centred column.
+		if n <= 2:
+			slots = [(0.0, 1.0), (0.0, -1.0)]
+		else:
+			slots = [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0)]
+			rx = table_w * 0.33
+		self.seat = {}
+		self.aim = {}            # where a seat's discards and big cards head for: the middle of the table
+		self.plate_below = set() # seats on the bottom row put the name plate under the hand
+		for k, pid in enumerate(ids):
+			fx, fy = slots[min(k, len(slots) - 1)]
+			self.seat[pid] = (self.cx + rx * fx, self.cy + ry * fy)
+			self.aim[pid] = (self.cx, self.cy)
+			if fy == 1.0:
+				self.plate_below.add(pid)
+
+	def hand_h(self, pid):
+		return self.my_h if pid == self.me else self.back_h
+
+	def hand_xy(self, pid, idx, count):
+		sx, sy = self.seat[pid]
+		gap = self.hand_h(pid) / CARD_ASPECT * 1.08
+		return sx + (idx - (count - 1) / 2) * gap, sy
+
+	def plate_xy(self, pid):
+		sx, sy = self.seat[pid]
+		h = self.hand_h(pid)
+		return sx, (sy + h / 2 + 22) if pid in self.plate_below else (sy - h / 2 - 22)
+
+	def disc_center(self, pid):
+		# a card height and a bit in front of the hand (towards the middle), and sideways halfway to the middle,
+		# so a pile never touches its own hand
+		sx, sy = self.seat[pid]
+		ax, ay = self.aim[pid]
+		return sx + (ax - sx) * 0.5, sy + (self.card_h + 16 if ay > sy else -(self.card_h + 16))
+
+	DISC_SLOTS = 5
+
+	def mat(self, pid):
+		"""The seat's backdrop. Fixed (hand room for 2 cards, a 5 card pile, a two line name plate), so it is
+		the same size for every player and never changes with what is in it."""
+		sx, sy = self.seat[pid]
+		h, w = self.card_h, self.card_w
+		xs = [self.hand_xy(pid, 0, 2)[0] - w / 2, self.hand_xy(pid, 1, 2)[0] + w / 2,
+			self.disc_xy(pid, 0)[0] - w / 2, self.disc_xy(pid, self.DISC_SLOTS - 1)[0] + w / 2]
+		px, py = self.plate_xy(pid)
+		xs += [px - 70, px + 70]
+		dy = self.disc_center(pid)[1]
+		ys = [sy - h / 2 - 12, sy + h / 2, dy - h / 2, dy + h / 2, py - 19, py + 19]
+		return min(xs), min(ys), max(xs), max(ys)
+
+	def disc_step(self):
+		return self.disc_w * 0.34
+
+	def disc_xy(self, pid, idx):
+		# fixed slots, so a new card never moves the ones already there (a stack of 5 is centred)
+		x, y = self.disc_center(pid)
+		return x + (idx - (self.DISC_SLOTS - 1) / 2) * self.disc_step(), y
+
+	def deck_xy(self):
+		return self.W - 16 - max(self.disc_w, self.pile_h / CARD_ASPECT) / 2, self.cy
+
+	def aside_xy(self):
+		return self.W - 16 - max(self.disc_w, self.pile_h / CARD_ASPECT) / 2, 16 + self.disc_h / 2
+
+
+class Sprite:
+	"""A card that is moving around on top of the table. ws is the width scale, used for flips."""
+	def __init__(self, key, x, y, h):
+		self.key, self.x, self.y, self.h, self.ws = key, x, y, h, 1.0

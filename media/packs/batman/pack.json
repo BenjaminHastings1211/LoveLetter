@@ -1,0 +1,14 @@
+{
+	"name": "Batman",
+	"back": "back.jpg",
+	"cards": {
+		"1": {"name": "Batman",       "front": "1.jpg"},
+		"2": {"name": "Cat Women",    "front": "2.jpg"},
+		"3": {"name": "Bane",         "front": "3.jpg"},
+		"4": {"name": "Robin",        "front": "4.jpg"},
+		"5": {"name": "Poison Ivy",   "front": "5.jpg"},
+		"6": {"name": "Two Face",     "front": "6.jpg"},
+		"7": {"name": "Harley Quinn", "front": "7.jpg"},
+		"8": {"name": "Joker",        "front": "8.jpg"}
+	}
+}

@@ -1,0 +1,582 @@
+"""
+Tkinter client.   python3 gui_client.py [NAME] [--host 127.0.0.1] [--port 9000] [--token TOKEN]
+
+Speaks the same protocol as client.py, so GUI clients, terminal clients and bots can all
+sit in the same game. The network code is client.Client (run on a background thread with
+its own asyncio loop); this file only replaces how events are shown and how moves are asked for.
+"""
+
+import argparse
+import asyncio
+import math
+import queue
+import re
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import simpledialog, messagebox
+
+from PIL import Image, ImageTk
+
+import protocol as proto
+from anim import Animator
+from client import Client
+from scenes import Scenes
+from table import Table, Layout, CARD_ASPECT
+from Deck import CARD_NAMES, CARD_DISTRIBUTION, card_name, set_pack, card_image_path
+from HumanLogic import describe_event
+from TerminalRender import describe_round_result, card_to_str
+
+FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
+
+BG = "#1e2a38"
+PANEL = "#2b3b4e"
+FG = "#e8edf2"
+ACCENT = "#f2c14e"
+MUTED = "#8b9bb0"
+GOOD = "#6fcf97"
+BAD = "#eb5757"
+CARD_FG = "#5bc0eb"   # card names in the log
+FLOW = "#9fb3c8"      # game flow lines in the log (chat stays plain white)
+TABLE = "#16603f"
+SEAT = "#124d33"
+SEAT_OUT = "#0d2f20"
+
+SIDEBAR_W = 340
+
+
+# Client whose output goes to the UI instead of stdout.
+# All UI work is queued with ui.post(), the Tk main thread drains the queue.
+class GuiClient(Client):
+	def __init__(self, name, token, ui):
+		super().__init__(name, token)
+		self.ui = ui
+		self.hand = ()
+		self.loop = None
+		self._chat_ids = set()
+
+	def _handle(self, msg):
+		if "pack" in msg:
+			set_pack(msg["pack"])
+		self._learn(msg)
+
+		if "reply_to" in msg:
+			return self._handle_reply(msg)
+
+		kind = msg.get("type")
+		if "hand" in msg:
+			self.hand = proto.hand_from_list(msg["hand"])
+
+		if kind == "lobby":
+			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"], msg["host"], dict(self.colors))
+
+		elif kind == "chat":
+			self.ui.post(self.ui.log_chat, msg["name"], msg["color"], msg["text"])
+
+		elif kind == "notice":
+			self.ui.post(self.ui.log, msg["text"], "head")
+
+		elif kind == "state":
+			self.pid = msg["pid"]  # changes when the host ends the game
+			self._update(msg)
+			if msg["phase"] == "lobby":
+				self.ui.post(self.ui.show_lobby, list(msg["players"]), None, msg["host"], dict(self.colors))
+			else:
+				self.ui.post(self.ui.show_board, self.public, self.hand, self.pid)
+				self.ui.post(self.ui.log, "Synced with server (%s)" % msg["phase"])
+
+		elif kind == "round_start":
+			self._update(msg)
+			self.ui.post(self.ui.log, "=== New round ===", "head")
+			self.ui.post(self.ui.start_round, self.public, self.hand, self.pid)
+
+		elif kind == "event":
+			self._update(msg)
+			event = proto.event_from_dict(msg["event"])
+			text = describe_event(self.public.names, event)
+			self.ui.post(self.ui.play_event, self.public, self.hand, self.pid, event, text)
+
+		elif kind == "turn":
+			view = proto.view_from_turn_message(self.pid, msg)
+			self.hand = view.hand
+			self.ui.post(self.ui.show_board, view.public, view.hand, self.pid)
+			self.ui.post(self.ui.begin_turn, view, msg["timeout"])
+
+		elif kind == "round_over":
+			self._update(msg)
+			result = proto.result_from_dict(msg["result"])
+			text = describe_round_result(result, self.public.names)
+			self.ui.post(self.ui.showdown, self.public, self.hand, self.pid, result)
+			self.ui.post(self.ui.end_round, text, msg["game_over"])
+
+		elif kind == "timeout":
+			self.ui.post(self.ui.log, "You ran out of time, a move was played for you", "bad")
+			self.ui.post(self.ui.clear_turn)
+
+	def _handle_reply(self, msg):
+		if msg["reply_to"] == self._join_id:
+			if not msg["ok"]:
+				self.ui.post(self.ui.fatal, "Could not join: %s" % msg["error"])
+				return False
+			self.pid = msg["pid"]
+			self.token = msg["token"]
+			self.ui.post(self.ui.joined, msg["name"], self.token, msg.get("host"))
+		elif msg["reply_to"] in self._chat_ids:
+			self._chat_ids.discard(msg["reply_to"])
+			if not msg["ok"]:
+				self.ui.post(self.ui.log, "! %s" % msg["error"], "bad")
+		elif not msg["ok"]:
+			self.ui.post(self.ui.play_rejected, msg["error"])
+
+	def chat(self, text):
+		def send():
+			self._chat_ids.add(self._send({"cmd": "chat", "text": text}))
+		self.loop.call_soon_threadsafe(send)
+
+	def play(self, action):
+		# called from the Tk thread, the socket belongs to the asyncio thread
+		def send():
+			self._send({"cmd": "play", **proto.action_to_dict(action)})
+		self.loop.call_soon_threadsafe(send)
+
+	def run_forever(self, host, port):
+		async def main():
+			self.loop = asyncio.get_running_loop()
+			try:
+				await self.run(host, port)
+			except OSError as e:
+				self.ui.post(self.ui.fatal, "Connection failed: %s" % e)
+				return
+			self.ui.post(self.ui.disconnected)
+		asyncio.run(main())
+
+
+class App:
+	def __init__(self, root, name, host, port, token):
+		self.root = root
+		self.queue = queue.Queue()
+		self.view = None
+		self.turn_deadline = None
+		self.pending = None      # actions still compatible with the choices made so far
+		self.closing = False
+
+		self.table = Table()       # what is on the table right now, the canvas is drawn from it
+		self.sprites = []          # cards in the air
+		self.animator = Animator()
+		self.scenes = Scenes(self.table, self.sprites, self.layout, self.show_board)
+		self.submitted = None      # (view, deadline) of a move sent to the server and not confirmed yet
+		self._was_busy = False
+		self.selectable = None     # hand indexes that can be clicked right now
+		self.target_choices = None # pid -> callback while a target is being picked
+		self.img_src = {}
+		self.img_cache = {}
+		self.thumbs = []
+
+		root.title("Love Letter - %s" % name)
+		root.configure(bg=BG)
+		root.geometry("1280x800")
+		root.minsize(1000, 600)
+		root.protocol("WM_DELETE_WINDOW", self.close)
+
+		# right: status, prompt and log.   left: the table
+		side = tk.Frame(root, bg=BG, width=SIDEBAR_W)
+		side.pack(side="right", fill="y")
+		side.pack_propagate(False)
+		self.canvas = tk.Canvas(root, bg=TABLE, highlightthickness=0)
+		self.canvas.pack(side="left", fill="both", expand=True)
+		self.canvas.bind("<Configure>", lambda e: self.redraw())
+
+		wrap = SIDEBAR_W - 24
+		self.status = tk.Label(side, text="Connecting...", bg=BG, fg=ACCENT, font=("Helvetica", 15, "bold"), anchor="w", justify="left", wraplength=wrap)
+		self.status.pack(fill="x", padx=12, pady=(10, 2))
+		self.info = tk.Label(side, text="", bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=wrap)
+		self.info.pack(fill="x", padx=12)
+
+		self.prompt = tk.Label(side, text="", bg=BG, fg=FG, anchor="w", justify="left", wraplength=wrap, font=("Helvetica", 12, "bold"))
+		self.prompt.pack(fill="x", padx=12, pady=(10, 0))
+		self.choices = tk.Frame(side, bg=BG)
+		self.choices.pack(fill="x", padx=12, pady=(2, 6))
+
+		tk.Label(side, text="Log", bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=12)
+		self.logbox = tk.Text(side, bg=PANEL, fg=FG, bd=0, wrap="word", state="disabled", font=("Helvetica", 12))
+		self.logbox.tag_configure("flow", foreground=FLOW)
+		self.logbox.tag_configure("head", foreground=ACCENT, font=("Helvetica", 12, "bold"))
+		self.logbox.tag_configure("bad", foreground=BAD)
+		self.logbox.tag_configure("good", foreground=GOOD)
+		self.logbox.tag_configure("card", foreground=CARD_FG, font=("Helvetica", 12, "bold"))
+		self.logbox.pack(fill="both", expand=True, padx=12, pady=(2, 6))
+		self.chat_entry = tk.Entry(side, bg=PANEL, fg=FG, insertbackground=FG, bd=0, font=("Helvetica", 12))
+		self.chat_entry.pack(fill="x", padx=12, pady=(0, 12), ipady=5)
+		self.chat_entry.bind("<Return>", self.send_chat)
+
+		self.client = GuiClient(name, token, self)
+		threading.Thread(target=self.client.run_forever, args=(host, port), daemon=True).start()
+		root.after(FRAME_MS, self.drain)
+
+	# ------------------------------------------------------------ plumbing
+
+	def post(self, fn, *args):
+		self.queue.put((fn, args))
+
+	def drain(self):
+		self.animator.update(time.monotonic())
+		# server messages are shown in order, the next one waits until the animation playing now is over
+		try:
+			while not self.animator.busy:
+				fn, args = self.queue.get_nowait()
+				fn(*args)
+		except queue.Empty:
+			pass
+		if self.animator.busy or self._was_busy:
+			self.redraw()
+		self._was_busy = self.animator.busy
+		self._tick()
+		if not self.closing:
+			self.root.after(FRAME_MS, self.drain)
+
+	def close(self):
+		self.closing = True
+		self.root.destroy()
+
+	# ------------------------------------------------------------ display
+
+	def send_chat(self, event=None):
+		text = self.chat_entry.get().strip()
+		self.chat_entry.delete(0, "end")
+		if text:
+			self.client.chat(text)
+
+	def _color_tag(self, color):
+		tag = "color" + color
+		self.logbox.tag_configure(tag, foreground=color, font=("Helvetica", 12, "bold"))
+		return tag
+
+	# player names inside game flow lines: their colour blended toward the flow colour, not bold
+	def _muted_tag(self, color):
+		tag = "muted" + color
+		mixed = "#" + "".join("%02x" % round(int(color[i:i + 2], 16) * 0.55 + int(FLOW[i:i + 2], 16) * 0.45) for i in (1, 3, 5))
+		self.logbox.tag_configure(tag, foreground=mixed)
+		return tag
+
+	def log(self, text, tag=None, prefix=None, chat=False):
+		self.logbox.configure(state="normal")
+		base = (tag or ("" if chat else "flow"),)
+		base = tuple(t for t in base if t)
+		if prefix:      # (text, tags) shown before the line, used for chat names
+			self.logbox.insert("end", prefix[0], prefix[1])
+		# card names from the server's pack and player names get their own colour and weight
+		special = {}
+		if not chat:   # what players type is shown as typed
+			special = {n: "card" for n in CARD_NAMES.values()}
+			for name, color in self.client.colors.items():
+				if color:
+					special[name] = self._muted_tag(color)
+		if special:
+			pattern = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(re.escape(n) for n in sorted(special, key=len, reverse=True)))
+			pos = 0
+			for m in pattern.finditer(text):
+				self.logbox.insert("end", text[pos:m.start()], base)
+				self.logbox.insert("end", m.group(), base + (special[m.group()],))
+				pos = m.end()
+			text = text[pos:]
+		self.logbox.insert("end", text + "\n", base)
+		self.logbox.see("end")
+		self.logbox.configure(state="disabled")
+
+	def log_chat(self, name, color, text):
+		self.log(text, prefix=(name + ": ", (self._color_tag(color),) if color else ()), chat=True)
+
+	def joined(self, name, token, host):
+		self.my_name = name
+		self.status.configure(text="Joined as %s" % name)
+		self.log("Joined as %s. To reclaim your seat after a disconnect: --token %s" % (name, token))
+		if host:
+			self.log("You are the host. Type /start to start the game, /exit to go back to the lobby, /help for more.", "head")
+
+	def show_lobby(self, players, max_players, host=None, colors=None):
+		if self.table.names and not self.table.in_lobby:   # coming back from a game the host ended
+			self.clear_turn()
+		# the table is up already: a seat for everyone who has joined and the deck where it will be dealt from,
+		# so when the game starts the deal just plays on this table
+		me = getattr(self, "my_name", None) or self.client.name
+		self.table.lobby(players, me if me in players else None, sum(CARD_DISTRIBUTION))
+		self.sprites.clear()
+		self.redraw()
+		count = "%d/%d" % (len(players), max_players) if max_players else str(len(players))
+		self.status.configure(text="Lobby (%s): %s" % (count, ", ".join(players)))
+		self.info.configure(text="Waiting for %s to start the game" % (host or "the host"))
+		self.log("Lobby: %s" % ", ".join(players))
+
+	def show_board(self, public, hand, pid):
+		# snap the table to the real state
+		self.info.configure(text="Cards remaining: %d   Players in round: %d" % (public.cards_remaining, public.players_remaining))
+		if public.turn_player_id is not None and self.view is None:
+			who = "your" if public.turn_player_id == pid else "%s's" % public.names[public.turn_player_id]
+			self.status.configure(text="It's %s turn" % who)
+		self.table.sync(public, hand, pid)
+		self.redraw()
+
+	def start_round(self, public, hand, pid):
+		self.animator.run(self.scenes.deal(public, hand, pid))
+
+	def play_event(self, public, hand, pid, event, text):
+		self.submitted = None      # the server accepted whatever we sent
+		self.log(text)
+		if event.pid not in self.table.hands:    # joined mid game, nothing on the table to animate from
+			return self.show_board(public, hand, pid)
+		self.animator.run(self.scenes.play(event, public, hand, pid))
+
+	def showdown(self, public, hand, pid, result):
+		# the deck ran out and the hands are compared (no showdown if only one player was left standing)
+		if not result.showdown or not set(result.showdown) <= set(self.table.hands):
+			return self.show_board(public, hand, pid)
+		self.animator.run(self.scenes.showdown(result, public, hand, pid))
+
+	def play_rejected(self, error):
+		self.log("! %s" % error, "bad")
+		if self.submitted:     # the server did not take the move, let the player choose again
+			view, deadline = self.submitted
+			self.submitted = None
+			if deadline - time.monotonic() > 0:
+				self.begin_turn(view, deadline - time.monotonic())
+
+	# ------------------------------------------------------------ table drawing
+
+	def card_img(self, key, height, ws=1.0):
+		# key is a card value 1-8 or "back"; scaled copies are cached. ws narrows the card (mid flip).
+		height = max(2, int(round(height / 2)) * 2)
+		width = max(2, int(round(height / CARD_ASPECT * ws / 2)) * 2)
+		k = (key, height, width)
+		if k not in self.img_cache:
+			if key not in self.img_src:
+				self.img_src[key] = Image.open(card_image_path(key)).convert("RGB")
+			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
+		return self.img_cache[k]
+
+	def layout(self):
+		return Layout(self.canvas.winfo_width(), self.canvas.winfo_height(), self.table.order(), self.table.me)
+
+	def redraw(self):
+		c = self.canvas
+		c.delete("all")
+		t = self.table
+		W, H = c.winfo_width(), c.winfo_height()
+		if not t.names or W < 100 or H < 100:
+			return
+		L = self.layout()
+		me = t.me
+
+		for pid in L.ids:
+			alive = t.alive.get(pid, True)
+			items = []
+			sx, sy = L.seat[pid]
+
+			# hand
+			h = L.hand_h(pid)
+			w = h / CARD_ASPECT
+			hand = t.hands.get(pid, [])
+			dx = t.shift[pid].dx
+			for j, key in enumerate(hand):
+				x, y = L.hand_xy(pid, j, len(hand))
+				x += dx
+				lift = 12 if (pid == me and self.selectable and j in self.selectable) else 0
+				img = c.create_image(x, y - lift, image=self.card_img(key, h))
+				items.append(img)
+				if lift:
+					c.create_rectangle(x - w / 2 - 2, y - lift - h / 2 - 2, x + w / 2 + 2, y - lift + h / 2 + 2, outline=ACCENT, width=3)
+					c.tag_bind(img, "<Button-1>", lambda e, j=j: self._choose_card(j))
+					c.tag_bind(img, "<Enter>", lambda e: c.configure(cursor="hand2"))
+					c.tag_bind(img, "<Leave>", lambda e: c.configure(cursor=""))
+
+			# name plate, on the outer side of the hand
+			tags = []
+			if not alive:
+				tags.append("OUT")
+			elif t.protected.get(pid):
+				tags.append("PROTECTED")
+			label = "%s%s" % (t.names[pid], " (you)" if pid == me else "")
+			if not t.in_lobby:
+				label += "  (%d pts)" % t.points.get(pid, 0)
+			if tags:
+				label += "\n" + ", ".join(tags)
+			px, py = L.plate_xy(pid)
+			txt = c.create_text(px, py, text=label, fill=(t.colors.get(pid) or FG) if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
+			items.append(txt)
+
+			# discards: oldest at the back, each newer card offset on top
+			disc = t.discards.get(pid, [])
+			dh, dw = L.disc_h, L.disc_w
+			if disc:
+				for j, v in enumerate(disc):
+					bx, by = L.disc_xy(pid, j)
+					items.append(c.create_image(bx, by, image=self.card_img(v, dh)))
+			else:
+				bx, by = L.disc_xy(pid, 0)
+				items.append(c.create_rectangle(bx - dw / 2, by - dh / 2, bx + dw / 2, by + dh / 2, outline="#2f8a60", dash=(4, 4)))
+
+			# seat backdrop, behind everything; ring on the player whose turn it is
+			target_cb = self.target_choices.get(pid) if self.target_choices else None
+			outline, width = (ACCENT, 3) if t.turn == pid else (SEAT, 1)
+			if target_cb:
+				outline, width = GOOD, 4
+			pad = 10
+			mx0, my0, mx1, my1 = L.mat(pid)
+			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=SEAT if alive else SEAT_OUT, outline=outline, width=width)
+			c.tag_lower(bg)
+			if target_cb:
+				for it in items + [bg]:
+					c.tag_bind(it, "<Button-1>", lambda e, cb=target_cb: cb())
+					c.tag_bind(it, "<Enter>", lambda e: c.configure(cursor="hand2"))
+					c.tag_bind(it, "<Leave>", lambda e: c.configure(cursor=""))
+
+		# middle: draw pile
+		dx_, dy_ = L.deck_xy()
+		if t.deck > 0:
+			c.create_image(dx_, dy_, image=self.card_img("back", L.pile_h))
+		else:
+			c.create_rectangle(dx_ - L.pile_h / CARD_ASPECT / 2, dy_ - L.pile_h / 2, dx_ + L.pile_h / CARD_ASPECT / 2, dy_ + L.pile_h / 2, outline="#2f8a60", dash=(4, 4))
+		c.create_text(dx_, dy_ + L.pile_h / 2 + 14, text="Deck: %d" % t.deck, fill=FG, font=("Helvetica", 12, "bold"))
+
+		# corner: the face down pile set aside at the start of the round, only ever the top card is taken
+		ax, ay = L.aside_xy()
+		if t.aside:
+			for i in range(min(t.aside, 4)):      # a little thicker for a bigger pile
+				c.create_image(ax + i * 2, ay - i * 2, image=self.card_img("back", L.disc_h))
+			c.create_text(ax, ay + L.disc_h / 2 + 12, text="Set aside: %d" % t.aside, fill=FG, font=("Helvetica", 11))
+
+		# cards in the air, on top of everything
+		for sp in self.sprites:
+			c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
+
+	def end_round(self, text, game_over):
+		self.clear_turn()
+		for line in text.splitlines():
+			self.log(line, "good")
+		if game_over:
+			self.status.configure(text="Game over")
+			self.info.configure(text="Waiting for the host to /exit back to the lobby")
+			self.log("Game over", "head")
+		else:
+			self.status.configure(text="Round over")
+			self.info.configure(text="Waiting for the host to start the next round...")
+
+	def disconnected(self):
+		if not self.closing:
+			self.clear_turn()
+			self.status.configure(text="Disconnected from server")
+			self.log("Disconnected from server", "bad")
+
+	def fatal(self, text):
+		self.status.configure(text=text)
+		self.log(text, "bad")
+		messagebox.showerror("Love Letter", text)
+
+	# ------------------------------------------------------------ taking a turn
+
+	def begin_turn(self, view, timeout):
+		self.view = view
+		self.pending = list(view.legal_actions)
+		self.turn_deadline = time.monotonic() + timeout
+		self.selectable = {a.card_index for a in self.pending}
+		self.target_choices = None
+		self.redraw()
+		self._ask("Click a card to play", [])
+
+	def clear_turn(self):
+		self.view = None
+		self.pending = None
+		self.turn_deadline = None
+		self.selectable = None
+		self.target_choices = None
+		self.prompt.configure(text="")
+		self._clear_choices()
+		self.redraw()
+
+	def _tick(self):
+		if self.turn_deadline is not None:
+			self.status.configure(text="Your turn!  (%ds)" % max(0, int(self.turn_deadline - time.monotonic())))
+
+	def _clear_choices(self):
+		for w in self.choices.winfo_children():
+			w.destroy()
+		# Tk keeps a frame at its last size once its children are gone, which left the card-image
+		# grid's height behind and squeezed the log; reset it so the frame collapses again
+		self.choices.configure(width=1, height=1)
+
+	def _ask(self, text, options):
+		# options: list of (label, callback, card value or None), shown as a grid of buttons
+		self.prompt.configure(text=text)
+		self._clear_choices()
+		self.thumbs = []
+		for i, (label, cb, card) in enumerate(options):
+			kw = {}
+			if card is not None:
+				img = self.card_img(card, 110)
+				self.thumbs.append(img)
+				kw = {"image": img, "text": label, "compound": "top", "fg": FG}
+			else:
+				kw = {"text": label, "fg": "black", "bg": ACCENT, "padx": 10, "pady": 4}
+			# a Label, not a Button: Tk buttons draw their own (white on macOS) box around the image
+			b = tk.Label(self.choices, cursor="hand2", **{"bg": BG, "bd": 0, "highlightthickness": 0, **kw})
+			b.bind("<Button-1>", lambda e, cb=cb: cb())
+			b.grid(row=i // 3, column=i % 3, padx=3, pady=3)
+
+	# Same narrowing as HumanLogic.prompt_action: card, then target, then guess.
+	def _choose_card(self, index):
+		self.pending = [a for a in self.pending if a.card_index == index]
+		self.selectable = None
+		names = self.view.public.names
+		targets = sorted({a.target for a in self.pending if a.target is not None})
+		if not targets:
+			self.redraw()
+			if self.view.hand[index].value in (1, 2, 3, 5, 6):
+				self.log("Nobody to target, the card has no effect")
+			return self._submit(self.pending[0])
+		card = card_name(self.view.hand[index].value)
+		self.target_choices = {t: (lambda t=t: self._choose_target(t)) for t in targets}
+		self.redraw()
+		self._ask("Click a player to target with %s" % card, [])
+
+	def _choose_target(self, target):
+		self.pending = [a for a in self.pending if a.target == target]
+		self.target_choices = None
+		self.redraw()
+		guesses = sorted({a.guess for a in self.pending if a.guess is not None})
+		if not guesses:
+			return self._submit(self.pending[0])
+		name = self.view.public.names[target]
+		self._ask("Guess %s's hand" % name,
+			[("%d %s" % (g, card_name(g)), lambda g=g: self._choose_guess(g), g) for g in guesses])
+
+	def _choose_guess(self, guess):
+		self._submit(next(a for a in self.pending if a.guess == guess))
+
+	def _submit(self, action):
+		# the cards only move once the server confirms (play_event); if it refuses, play_rejected asks again
+		self.submitted = (self.view, self.turn_deadline)
+		self.clear_turn()
+		self.status.configure(text="Waiting for the other players...")
+		self.client.play(action)
+
+
+def main():
+	parser = argparse.ArgumentParser()
+	parser.add_argument("name", nargs="?")
+	parser.add_argument("--host", default="127.0.0.1")
+	parser.add_argument("--port", type=int, default=9000)
+	parser.add_argument("--token")
+	args = parser.parse_args()
+
+	root = tk.Tk()
+	name = args.name
+	if not name:
+		name = simpledialog.askstring("Love Letter", "Your name:", parent=root)
+		if not name:
+			return
+	App(root, name, args.host, args.port, args.token)
+	root.mainloop()
+
+
+if __name__ == '__main__':
+	main()

@@ -1,29 +1,15 @@
+import random
+
 from Player import Player
 
-from random import randint
-
 class Agent(Player):
-	def __init__(self, *args, **kwargs):
+	type = "Agent"
+
+	def __init__(self, *args, rng=None, **kwargs):
 		super().__init__(*args, **kwargs)
-		self.type = "Agent"
+		self.rng = rng if rng is not None else random.Random()
 
-
-	def choose_card(self, game_state):
-		# select card randomly
-		c_idx = -1
-		while c_idx == -1 or self.hand[c_idx] == 8:
-			c_idx = randint(0,self.cards_in_hand - 1)
-
-		self.use_card(c_idx)
-
-	def choose_target(self, game_state, reasoning):
-		targets = game_state.get_targetable_players(reasoning == 5)
-		if len(targets) == 0: return -1
-		p_idx = randint(0,len(targets) - 1)
-		return targets[p_idx]
-
-	def guess_player_hand(self, game_state, target_pid):
-		return randint(1,8)
-
-	def process_event(self, game_state, event):
-		pass
+	# placeholder: random legal move, but never suicide with the Joker if there is another option
+	def decide(self, view):
+		safe = [a for a in view.legal_actions if view.hand[a.card_index].value != 8]
+		return self.rng.choice(safe or list(view.legal_actions))
