@@ -111,8 +111,9 @@ class Table:
 
 class Layout:
 	PLATE_HALF = 70      # half the width reserved for a seat's name plate
-	def __init__(self, W, H, ids, me):
+	def __init__(self, W, H, ids, me, points=None):
 		self.W, self.H, self.ids, self.me = W, H, ids, me
+		self.points = points or {}   # what the scoreboard shows, it sorts on it
 		n = len(ids)
 		# the right edge is kept for the deck (middle), the set-aside pile (top) and the scoreboard (bottom)
 		self.side = 210
@@ -194,6 +195,12 @@ class Layout:
 		ys = [sy - h / 2 - 12, sy + h / 2, dy - h / 2, dy + h / 2, py - 19, py + 19]
 		return min(xs), min(ys), max(xs), max(ys)
 
+	def above_mat(self, pid, h):
+		"""Where a card of height h hovers over a seat's mat, centred on it and just above its top edge. A seat at the
+		top of the window has no room above it, so there the card is pushed down onto the mat as little as needed."""
+		x0, y0, x1, y1 = self.mat(pid)
+		return (x0 + x1) / 2, max(y0 - h / 2 - 8, h / 2 + 6)
+
 	def disc_step(self):
 		return self.disc_w * 0.34
 
@@ -210,9 +217,14 @@ class Layout:
 		h = self.BOARD_HEAD + self.BOARD_ROW * len(self.ids) + 10
 		return self.W - 14 - (self.side - 28), self.H - 14 - h, self.W - 14, self.H - 14
 
+	def board_order(self):
+		"""Players on the scoreboard, highest score first (seat order breaks ties). Follows the shown points, so a
+		row moves up when its +1 lands."""
+		return sorted(self.ids, key=lambda pid: -self.points.get(pid, 0))
+
 	def board_row_y(self, pid):
 		x0, y0, x1, y1 = self.board_box()
-		return y0 + self.BOARD_HEAD + self.BOARD_ROW * (self.ids.index(pid) + 0.5)
+		return y0 + self.BOARD_HEAD + self.BOARD_ROW * (self.board_order().index(pid) + 0.5)
 
 	def board_score_xy(self, pid):
 		"""Where a player's score is on the scoreboard (the right edge of its row)."""

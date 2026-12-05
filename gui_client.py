@@ -509,7 +509,7 @@ class App:
 			num = c.create_text(x1, ty, text=str(t.points_to_win), anchor="e", fill=ACCENT, font=("Helvetica", 19, "bold"))
 			c.create_text(c.bbox(num)[0], ty, text="First to ", anchor="e", fill=FG, font=("Helvetica", 16))
 		c.create_text((x0 + x1) / 2, y0 + 16, text="Scores", fill=MUTED, font=("Helvetica", 11, "bold"))
-		for pid in L.ids:
+		for pid in L.board_order():
 			y = L.board_row_y(pid)
 			name = t.names.get(pid, "?")
 			if len(name) > 14:
@@ -557,7 +557,7 @@ class App:
 			c.create_image(cx, cy, image=img, tags=tag)
 
 	def layout(self):
-		return Layout(self.canvas.winfo_width(), self.canvas.winfo_height(), self.table.order(), self.table.me)
+		return Layout(self.canvas.winfo_width(), self.canvas.winfo_height(), self.table.order(), self.table.me, self.table.shown_points)
 
 	def redraw(self):
 		c = self.canvas

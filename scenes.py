@@ -300,7 +300,7 @@ class Scenes:
 		return self.face_off([a, b], known, [loser] if loser is not None else [], winners, "middle", "hand", False, park)
 
 	def peek(self, target, ev):
-		"""Priest: the target's card goes to the middle and grows. Only the player who played the Priest is
+		"""Priest: the target's card goes over the mat of the player looking at it and grows. Only the player who played the Priest is
 		told what it is (ev.revealed_value), for them it turns face up; everyone else sees it stay face down."""
 		def build():
 			t, L = self.t, self.layout()
@@ -311,10 +311,11 @@ class Scenes:
 			t.shift[target].dx = 0.0
 			x, y = L.hand_xy(target, 0, 1)
 			s = Sprite(key, x, y, L.hand_h(target))
-			mid = (L.cx, L.cy)
 			big_h = L.card_h * 1.15 * 1.3
+			# hovers over the mat of the player looking at it, so everyone can see who is peeking
+			spot = L.above_mat(ev.pid, big_h)
 			steps = [Call(lambda: self.sprites.append(s)),
-				self.move(s, key, mid, L.card_h * 1.15),
+				self.move(s, key, spot, L.card_h * 1.15),
 				Wait(0.15),
 				Tween(s, {"h": big_h}, 0.35, ease_out)]
 			if ev.revealed_value is not None:
