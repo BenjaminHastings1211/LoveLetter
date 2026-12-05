@@ -22,12 +22,13 @@ def ease_in(t):
 
 
 class Scenes:
-	def __init__(self, table, sprites, layout_fn, on_commit, log=None):
+	def __init__(self, table, sprites, layout_fn, on_commit, log=None, say=None):
 		self.t = table
 		self.sprites = sprites          # live Sprites, drawn on top of the table by the GUI
 		self.layout = layout_fn
 		self.on_commit = on_commit
 		self.log = log or (lambda text: None)   # a line for the log, written when the scene gets to it
+		self.say = say or (lambda msg: None)    # a chat message that belongs to a play, shown when the scene gets to it
 		self.parked = {}                # pid -> (Sprite, face): a winner's card left in the middle by a play that ended the round
 
 	# ------------------------------------------------------------ building blocks
@@ -516,7 +517,7 @@ class Scenes:
 		steps.append(Call(lambda: self.on_commit(public, hand, me)))
 		return Seq(*steps)
 
-	def play(self, ev, public, hand, me, text=None, skip_play=False):
+	def play(self, ev, public, hand, me, text=None, skip_play=False, say=None):
 		"""A card is played: it flies to the pile and turns face up, then whatever it did
 		(swap, Priest peek, Baron comparison, forced discard, replacement draw). Then its line goes in the log
 		(`text`), a point it earned flies to the scoreboard, and the next player draws.
@@ -531,7 +532,8 @@ class Scenes:
 		# that follows carries on with it
 		ends_round = ev.card_value == 3 and ev.discard_by is not None and public.players_remaining <= 1
 		if ev.card_value == 1 and ev.target_pid is not None and ev.guessed_value is not None:
-			steps += [Wait(PAUSE), self.accuse(ev)]      # also puts a correctly guessed card on its owner's pile
+			# the card is on the pile: now the player says what they think, then the accusation plays out
+			steps += [Wait(PAUSE)] + ([Call(lambda: self.say(say))] if say else []) + [self.accuse(ev)]      # accuse also puts a correctly guessed card on its owner's pile
 		elif ev.card_value == 3 and ev.target_pid is not None:
 			steps += [Wait(PAUSE), self.compare(ev.pid, ev.target_pid, ev, park=ends_round)]    # also puts the loser on their pile
 		elif ev.discard_by is not None and ev.discard is not None:

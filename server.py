@@ -503,7 +503,8 @@ class Server:
 		speaker = self.sessions[pid]
 		log.info("%s: %s", speaker.name, text)
 		for s in self.sessions.values():
-			s.push({"type": "chat", "pid": pid, "name": speaker.name, "color": speaker.color, "text": text})
+			# with_event: it belongs to the event pushed right after it, a GUI shows it as part of that event's animation
+			s.push({"type": "chat", "pid": pid, "name": speaker.name, "color": speaker.color, "text": text, "with_event": True})
 
 	def _announce_round_over(self, public):
 		game = self.game

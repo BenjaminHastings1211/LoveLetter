@@ -68,6 +68,7 @@ class GuiClient(Client):
 		self.hand = ()
 		self.loop = None
 		self._chat_ids = set()
+		self._pending_say = None   # a chat line waiting for the event it belongs to
 
 	def _handle(self, msg):
 		if "pack" in msg and msg.get("type") != "pack":
@@ -85,6 +86,9 @@ class GuiClient(Client):
 
 		if kind == "lobby":
 			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"], msg["host"], dict(self.colors), msg.get("points_to_win"))
+
+		elif kind == "chat" and msg.get("with_event"):
+			self._pending_say = msg      # shown with the event that comes right after it, not before its animation
 
 		elif kind == "chat":
 			self.ui.post(self.ui.log_chat, msg["name"], msg["color"], msg["text"])
@@ -115,7 +119,8 @@ class GuiClient(Client):
 			self._update(msg)
 			event = proto.event_from_dict(msg["event"])
 			text = describe_event(self.public.names, event)
-			self.ui.post(self.ui.play_event, self.public, self.hand, self.pid, event, text)
+			say, self._pending_say = self._pending_say, None
+			self.ui.post(self.ui.play_event, self.public, self.hand, self.pid, event, text, say)
 
 		elif kind == "turn":
 			view = proto.view_from_turn_message(self.pid, msg)
@@ -177,6 +182,7 @@ class App:
 	def __init__(self, root, name, host, port, token):
 		self.root = root
 		self.queue = queue.Queue()
+		self.pace_speed = 1.0      # the host's /pace, drain() speeds the animations up from here when messages pile up
 		self.view = None
 		self.turn_deadline = None
 		self.pending = None      # actions still compatible with the choices made so far
@@ -185,7 +191,7 @@ class App:
 		self.table = Table()       # what is on the table right now, the canvas is drawn from it
 		self.sprites = []          # cards in the air
 		self.animator = Animator()
-		self.scenes = Scenes(self.table, self.sprites, self.layout, self.show_board, self.log)
+		self.scenes = Scenes(self.table, self.sprites, self.layout, self.show_board, self.log, self.say_chat)
 		self.submitted = None      # (view, deadline) of a move sent to the server and not confirmed yet
 		self._was_busy = False
 		self._had_bubbles = False
@@ -277,6 +283,9 @@ class App:
 		except queue.Empty:
 			pass
 		self.bubbles = {k: b for k, b in self.bubbles.items() if now - b["t0"] < b["dur"]}
+		# bots move faster than a Guard accusation plays out: when messages pile up behind the animation, play it faster
+		# so the table catches up with the game instead of showing moves long after they were made
+		self.animator.speed = self.pace_speed * min(2.0, 1.0 + 0.2 * max(0, self.queue.qsize() - 2))
 		self.animator.update(now)
 		# server messages are shown in order, the next one waits until the animation playing now is over
 		try:
@@ -351,7 +360,7 @@ class App:
 		self.redraw()
 
 	def set_pace(self, pace):
-		self.animator.speed = PACE_SPEED.get(pace, 1.0)
+		self.pace_speed = PACE_SPEED.get(pace, 1.0)
 
 	def chat_bubble(self, pid, name, text):
 		# the seat is the sender's pid, in the lobby (where seats are keyed by name) their name
@@ -440,7 +449,11 @@ class App:
 		self.deal_label = self._deal_last = None
 		self.animator.run(self.scenes.deal(public, hand, pid))
 
-	def play_event(self, public, hand, pid, event, text):
+	def say_chat(self, msg):
+		self.log_chat(msg["name"], msg["color"], msg["text"])
+		self.chat_bubble(msg["pid"], msg["name"], msg["text"])
+
+	def play_event(self, public, hand, pid, event, text, say=None):
 		self.submitted = None      # the server accepted whatever we sent
 		# my own play was already shown going to the pile (the preview), so its first flight is skipped. If the
 		# server played something else for me (the turn timed out), put the previewed card back at once.
@@ -462,10 +475,12 @@ class App:
 			if seen != "back":
 				text += " and saw %s" % card_name(seen)
 		if event.pid not in self.table.hands:    # joined mid game, nothing on the table to animate from
+			if say:
+				self.say_chat(say)
 			self.log(text)
 			return self.show_board(public, hand, pid)
 		# the log line comes after the animation, and the turn that follows is held until it is over
-		self.animator.run(self.scenes.play(event, public, hand, pid, text, skip_play=skip_play))
+		self.animator.run(self.scenes.play(event, public, hand, pid, text, skip_play=skip_play, say=say))
 
 	def showdown(self, public, hand, pid, result):
 		# the round is over: every hand still held is turned over (a server that sends no cards, nothing to show)
