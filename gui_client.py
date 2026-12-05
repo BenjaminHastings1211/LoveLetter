@@ -222,7 +222,6 @@ class App:
 		self.choices = tk.Frame(side, bg=BG)
 		self.choices.pack(fill="x", padx=12, pady=(2, 6))
 
-		tk.Label(side, text="Log", bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=12)
 		self.logbox = tk.Text(side, bg=PANEL, fg=FG, bd=0, wrap="word", state="disabled", font=("Helvetica", 12))
 		self.logbox.tag_configure("flow", foreground=FLOW)
 		self.logbox.tag_configure("head", foreground=ACCENT, font=("Helvetica", 12, "bold"))
