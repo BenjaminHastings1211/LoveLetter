@@ -197,11 +197,11 @@ class Layout:
 		ys = [sy - h / 2 - 12, sy + h / 2, dy - h / 2, dy + h / 2, py - 19, py + 19]
 		return min(xs), min(ys), max(xs), max(ys)
 
-	def above_mat(self, pid, h):
-		"""Where a card of height h hovers over a seat's mat, centred on it and just above its top edge. A seat at the
-		top of the window has no room above it, so there the card is pushed down onto the mat as little as needed."""
+	def mat_center(self, pid):
+		"""The middle of a seat's mat: where a card hovers when it is shown off to the table (Priest peek, Guard
+		accusation). It may cover the hand and the pile, it is only there for a moment."""
 		x0, y0, x1, y1 = self.mat(pid)
-		return (x0 + x1) / 2, max(y0 - h / 2 - 8, h / 2 + 6)
+		return (x0 + x1) / 2, (y0 + y1) / 2
 
 	def disc_step(self):
 		return self.disc_w * 0.34

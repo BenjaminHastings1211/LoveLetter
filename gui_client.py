@@ -38,7 +38,7 @@ PACE_SPEED = {"fast": 2.2, "normal": 1.4, "slow": 1.0}   # "slow" is the speed t
 
 SHIELD_OPACITY = 0.88   # how solid the protection shield is drawn
 SHIELD_SIZE = 1.25     # its size, in card heights
-BADGE_SIZE = 0.75      # the ? / X laid on an accused card, as a share of the card height
+BADGE_SIZE = 0.3       # the ? / X laid on an accused card, as a share of the card height
 
 FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
 

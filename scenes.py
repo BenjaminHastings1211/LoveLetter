@@ -15,6 +15,7 @@ from table import Sprite, TextSprite, CARD_ASPECT
 FLY = 0.6        # seconds for one card to cross the table
 STAGGER = 0.22   # gap between cards in the deal
 PAUSE = 0.3      # breather between steps of a turn
+SHOWN_H = 1.5    # height, in card heights, of a card hovering over the middle of a mat (peek, accusation)
 
 
 def ease_in(t):
@@ -322,11 +323,11 @@ class Scenes:
 			t.shift[target].dx = 0.0
 			x, y = L.hand_xy(target, 0, 1)
 			s = Sprite(key, x, y, L.hand_h(target))
-			big_h = L.card_h * 1.15 * 1.3
-			# hovers over the mat of the player looking at it, so everyone can see who is peeking
-			spot = L.above_mat(ev.pid, big_h)
+			big_h = L.card_h * SHOWN_H * 1.15
+			# hovers over the middle of the mat of the player looking at it, so everyone can see who is peeking
+			spot = L.mat_center(ev.pid)
 			steps = [Call(lambda: self.sprites.append(s)),
-				self.move(s, key, spot, L.card_h * 1.15),
+				self.move(s, key, spot, L.card_h * SHOWN_H),
 				Wait(0.15),
 				Tween(s, {"h": big_h}, 0.35, ease_out)]
 			if ev.revealed_value is not None:
@@ -356,9 +357,9 @@ class Scenes:
 			t.shift[target].dx = 0.0
 			x, y = L.hand_xy(target, 0, 1)
 			s = Sprite(key, x, y, L.hand_h(target))
-			up_h = L.card_h * 1.15
+			up_h = L.card_h * SHOWN_H
 			steps = [Call(lambda: self.sprites.append(s)),
-				self.move(s, key, L.above_mat(target, up_h), up_h),
+				self.move(s, key, L.mat_center(target), up_h),
 				Call(lambda: setattr(s, "badge", "accuse")), Wait(1.4)]
 
 			if ev.guess_correct:
