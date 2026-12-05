@@ -397,6 +397,16 @@ class App:
 			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
 		return self.img_cache[k]
 
+	def _draw_stack(self, L, x, y, count, h):
+		"""count face down cards piled up, the bottom one at (x, y), each one a little up and left of the last."""
+		c = self.canvas
+		w = h / CARD_ASPECT
+		img = self.card_img("back", h)
+		for i in range(count):
+			cx, cy = L.stack_top((x, y), i + 1)
+			c.create_rectangle(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, outline="#07180f", fill="#07180f")   # edge, so the layers read as separate cards
+			c.create_image(cx, cy, image=img)
+
 	def layout(self):
 		return Layout(self.canvas.winfo_width(), self.canvas.winfo_height(), self.table.order(), self.table.me)
 
@@ -473,19 +483,18 @@ class App:
 					c.tag_bind(it, "<Enter>", lambda e: c.configure(cursor="hand2"))
 					c.tag_bind(it, "<Leave>", lambda e: c.configure(cursor=""))
 
-		# middle: draw pile
+		# the draw deck and the set-aside pile are real stacks, one layer per card
 		dx_, dy_ = L.deck_xy()
 		if t.deck > 0:
-			c.create_image(dx_, dy_, image=self.card_img("back", L.pile_h))
+			self._draw_stack(L, dx_, dy_, t.deck, L.pile_h)
 		else:
-			c.create_rectangle(dx_ - L.pile_h / CARD_ASPECT / 2, dy_ - L.pile_h / 2, dx_ + L.pile_h / CARD_ASPECT / 2, dy_ + L.pile_h / 2, outline="#2f8a60", dash=(4, 4))
+			c.create_rectangle(dx_ - L.card_w / 2, dy_ - L.pile_h / 2, dx_ + L.card_w / 2, dy_ + L.pile_h / 2, outline="#2f8a60", dash=(4, 4))
 		c.create_text(dx_, dy_ + L.pile_h / 2 + 14, text="Deck: %d" % t.deck, fill=FG, font=("Helvetica", 12, "bold"))
 
 		# corner: the face down pile set aside at the start of the round, only ever the top card is taken
 		ax, ay = L.aside_xy()
 		if t.aside:
-			for i in range(min(t.aside, 4)):      # a little thicker for a bigger pile
-				c.create_image(ax + i * 2, ay - i * 2, image=self.card_img("back", L.disc_h))
+			self._draw_stack(L, ax, ay, t.aside, L.disc_h)
 			c.create_text(ax, ay + L.disc_h / 2 + 12, text="Set aside: %d" % t.aside, fill=FG, font=("Helvetica", 11))
 
 		# cards in the air, on top of everything

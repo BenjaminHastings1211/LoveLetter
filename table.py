@@ -28,6 +28,7 @@ class Table:
 		self.shift = {}        # pid -> Shift
 		self.aside = 0         # face-down pile set aside at the start of the round (burned card, plus 3 removed in a 2 player game)
 		self.aside_used = 0    # taken off the top of it since the round started
+		self.aside_incoming = 0  # cards flying to the pile right now, so each one lands on its own layer
 		self.in_lobby = False  # waiting for the game to start: seats and a full deck, no points yet
 
 	def _copy_public(self, public, me):
@@ -81,6 +82,7 @@ class Table:
 		self.hands = {p: [] for p in self.names}
 		self.aside = 0
 		self.aside_used = 0
+		self.aside_incoming = 0
 		for p in self.names:       # nobody is out or protected until the deal is over
 			self.alive[p] = True
 			self.protected[p] = False
@@ -170,6 +172,13 @@ class Layout:
 		# fixed slots, so a new card never moves the ones already there (a stack of 5 is centred)
 		x, y = self.disc_center(pid)
 		return x + (idx - (self.DISC_SLOTS - 1) / 2) * self.disc_step(), y
+
+	STACK_STEP = 1.5        # px each card in a stack sits up and left of the one under it
+
+	def stack_top(self, base, count):
+		"""Where the top card of a stack of `count` cards is, for a stack whose bottom card is at `base`."""
+		off = self.STACK_STEP * max(0, count - 1)
+		return base[0] - off, base[1] - off
 
 	def deck_xy(self):
 		return self.W - 16 - max(self.disc_w, self.pile_h / CARD_ASPECT) / 2, self.cy

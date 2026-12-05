@@ -100,13 +100,14 @@ class Scenes:
 			hand = t.hands[pid]
 			count = len(hand)
 			src_kind = source or ("deck" if t.deck > 0 else "aside")
+			# the card leaves from the top of its stack, which then gets one card shorter
 			if src_kind == "deck":
+				src, h_from = L.stack_top(L.deck_xy(), t.deck), L.pile_h
 				t.deck = max(0, t.deck - 1)
-				src, h_from = L.deck_xy(), L.pile_h
 			else:
+				src, h_from = L.stack_top(L.aside_xy(), t.aside), L.disc_h
 				t.aside = max(0, t.aside - 1)
 				t.aside_used += 1
-				src, h_from = L.aside_xy(), L.disc_h
 			key_to = face if (pid == t.me and face is not None) else "back"
 			shift = t.shift[pid]
 			slide = Wait(0)
@@ -294,8 +295,16 @@ class Scenes:
 		"""A face down card from the deck onto the set-aside pile (burned card, or one of the removed cards)."""
 		def build():
 			t, L = self.t, self.layout()
+			src = L.stack_top(L.deck_xy(), t.deck)
 			t.deck = max(0, t.deck - 1)
-			return self.fly("back", "back", L.deck_xy(), L.aside_xy(), L.pile_h, L.disc_h, lambda: setattr(t, "aside", t.aside + 1))
+			# lands on top of the pile, counting the cards still on their way so each gets its own layer
+			dst = L.stack_top(L.aside_xy(), t.aside + t.aside_incoming + 1)
+			t.aside_incoming += 1
+
+			def land():
+				t.aside += 1
+				t.aside_incoming -= 1
+			return self.fly("back", "back", src, dst, L.pile_h, L.disc_h, land)
 		return Lazy(build)
 
 	# ------------------------------------------------------------ whole scenes
