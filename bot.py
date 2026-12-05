@@ -1,6 +1,7 @@
 """
-Bot client, spawned by server.py (`bot add n`). Joins over TCP like any other player and plays a random legal
-action after BOT_DELAY seconds. Not meant to be started by hand.
+Bot client, spawned by server.py (`bot add n`). Joins over TCP like any other player, keeps a Belief about what the
+others hold (belief.py), picks a move with strategy.py and plays it after BOT_DELAY seconds. Not meant to be started
+by hand.
 
     python3 bot.py NAME --port 9000 [--host 127.0.0.1]     # the server's bot key is read from $LOVELETTER_BOT_KEY
 """
@@ -9,8 +10,11 @@ import argparse
 import asyncio
 import os
 import random
+import traceback
 
 import protocol as proto
+from belief import Belief
+from strategy import choose_action
 
 BOT_DELAY = 2.0   # seconds a bot "thinks" before playing
 
@@ -23,6 +27,7 @@ class Bot:
 		self.writer = None
 		self._next_id = 0
 		self._turn_task = None
+		self.belief = None
 
 	def _send(self, msg):
 		self._next_id += 1
@@ -54,17 +59,36 @@ class Bot:
 		kind = msg.get("type")
 		if kind == "state":
 			self.pid = msg["pid"]   # changes when the host ends the game
+			if msg.get("phase") == "playing":   # joined or resynced mid-round, start over from what is public now
+				self._new_belief(msg)
+		elif kind == "round_start":
+			self._new_belief(msg)
+		elif kind == "event" and self.belief is not None:
+			self.belief.on_event(proto.event_from_dict(msg["event"]), proto.public_from_dict(msg["public"]), proto.hand_from_list(msg["hand"]))
 		elif kind == "turn":
 			# a newer turn message (resync) replaces a pending one
 			if self._turn_task is not None:
 				self._turn_task.cancel()
 			self._turn_task = asyncio.create_task(self._take_turn(msg))
 
+	def _new_belief(self, msg):
+		self.belief = Belief(self.pid)
+		self.belief.start_round(proto.hand_from_list(msg["hand"]), proto.public_from_dict(msg["public"]))
+
 	async def _take_turn(self, msg):
 		view = proto.view_from_turn_message(self.pid, msg)
+		if not view.legal_actions:
+			return
+		try:
+			if self.belief is None:
+				self._new_belief(msg)
+			self.belief.on_turn(view.hand, view.public)
+			action = choose_action(self.belief, view)
+		except Exception:
+			traceback.print_exc()
+			action = random.choice(view.legal_actions)
 		await asyncio.sleep(BOT_DELAY)
-		if view.legal_actions:
-			self._send({"cmd": "play", **proto.action_to_dict(random.choice(view.legal_actions))})
+		self._send({"cmd": "play", **proto.action_to_dict(action)})
 
 
 if __name__ == '__main__':
