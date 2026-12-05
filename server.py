@@ -328,7 +328,9 @@ class Server:
 				log.info("host %s used %s", session.name, command)
 
 	def _cmd_help(self):
-		self.sessions[self.host_pid].push({"type": "notice", "text": "host commands: /start (start the game or next round), /end (back to the lobby)"})
+		host = self.sessions[self.host_pid]
+		for line in ("Host commands:", "/start - start the game, or the next round", "/end - end the game and go back to the lobby", "/help - show this list"):
+			host.push({"type": "notice", "text": line})
 
 	def _cmd_play(self, conn, session, req_id, msg):
 		try:

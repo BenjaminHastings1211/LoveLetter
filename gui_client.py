@@ -38,6 +38,7 @@ MUTED = "#8b9bb0"
 GOOD = "#6fcf97"
 BAD = "#eb5757"
 CARD_FG = "#5bc0eb"   # card names in the log
+FLOW = "#9fb3c8"      # game flow lines in the log (chat stays plain white)
 TABLE = "#16603f"
 SEAT = "#124d33"
 SEAT_OUT = "#0d2f20"
@@ -198,6 +199,7 @@ class App:
 
 		tk.Label(side, text="Log", bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=12)
 		self.logbox = tk.Text(side, bg=PANEL, fg=FG, bd=0, wrap="word", state="disabled", font=("Helvetica", 12))
+		self.logbox.tag_configure("flow", foreground=FLOW)
 		self.logbox.tag_configure("head", foreground=ACCENT, font=("Helvetica", 12, "bold"))
 		self.logbox.tag_configure("bad", foreground=BAD)
 		self.logbox.tag_configure("good", foreground=GOOD)
@@ -249,16 +251,26 @@ class App:
 		self.logbox.tag_configure(tag, foreground=color, font=("Helvetica", 12, "bold"))
 		return tag
 
-	def log(self, text, tag=None, prefix=None):
+	# player names inside game flow lines: their colour blended toward the flow colour, not bold
+	def _muted_tag(self, color):
+		tag = "muted" + color
+		mixed = "#" + "".join("%02x" % round(int(color[i:i + 2], 16) * 0.55 + int(FLOW[i:i + 2], 16) * 0.45) for i in (1, 3, 5))
+		self.logbox.tag_configure(tag, foreground=mixed)
+		return tag
+
+	def log(self, text, tag=None, prefix=None, chat=False):
 		self.logbox.configure(state="normal")
-		base = (tag,) if tag else ()
+		base = (tag or ("" if chat else "flow"),)
+		base = tuple(t for t in base if t)
 		if prefix:      # (text, tags) shown before the line, used for chat names
 			self.logbox.insert("end", prefix[0], prefix[1])
 		# card names from the server's pack and player names get their own colour and weight
-		special = {n: "card" for n in CARD_NAMES.values()}
-		for name, color in self.client.colors.items():
-			if color:
-				special[name] = self._color_tag(color)
+		special = {}
+		if not chat:   # what players type is shown as typed
+			special = {n: "card" for n in CARD_NAMES.values()}
+			for name, color in self.client.colors.items():
+				if color:
+					special[name] = self._muted_tag(color)
 		if special:
 			pattern = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(re.escape(n) for n in sorted(special, key=len, reverse=True)))
 			pos = 0
@@ -272,7 +284,7 @@ class App:
 		self.logbox.configure(state="disabled")
 
 	def log_chat(self, name, color, text):
-		self.log(text, prefix=(name + ": ", (self._color_tag(color),) if color else ()))
+		self.log(text, prefix=(name + ": ", (self._color_tag(color),) if color else ()), chat=True)
 
 	def joined(self, name, token, host):
 		self.status.configure(text="Joined as %s" % name)
