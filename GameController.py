@@ -46,6 +46,7 @@ class Event:
 	discard: Optional[int] = None
 	discard_by: Optional[int] = None
 	revealed_value: Optional[int] = None
+	point_for: Optional[int] = None         # the player this very play gave a point to (a Guard hit), not the round win
 	shown_to_target: Optional[int] = None   # Baron: the card of the player who played it, only the target gets to see it
 	swap: bool = False
 	eliminated: Optional[int] = None
@@ -419,6 +420,7 @@ class GameController:
 			if targets_value != 4:
 				self.players_map[pid].points += 1
 				self.public_state.points[pid] = self.players_map[pid].points
+				event.point_for = pid
 
 	def _play_2(self, pid, action, event):
 		if action.target is None:

@@ -13,6 +13,12 @@ class Shift:
 		self.dx = 0.0
 
 
+class Num:
+	"""A number an animation can tween (a flash that fades out, ...)."""
+	def __init__(self, v=0.0):
+		self.v = v
+
+
 class Table:
 	def __init__(self):
 		self.me = None
@@ -20,7 +26,9 @@ class Table:
 		self.colors = {}       # pid -> "#rrggbb"
 		self.alive = {}
 		self.protected = {}
-		self.points = {}
+		self.points = {}       # what the server says
+		self.shown_points = {} # what the scoreboard shows: moves up when a "+1" lands on it, not before
+		self.flash = {}        # pid -> Num, 1 when that player's score has just gone up, fades to 0
 		self.turn = None
 		self.deck = 0
 		self.hands = {}        # pid -> [card value or "back"]
@@ -38,6 +46,8 @@ class Table:
 		self.alive = dict(public.alive)
 		self.protected = dict(public.protected)
 		self.points = dict(public.points)
+		self.shown_points = dict(public.points)
+		self.flash = {p: Num() for p in public.names}
 		self.turn = public.turn_player_id
 		self.deck = public.cards_remaining
 		self.shift = {p: Shift() for p in self.names}
@@ -52,6 +62,8 @@ class Table:
 		self.alive = {n: True for n in players}
 		self.protected = {n: False for n in players}
 		self.points = {n: 0 for n in players}
+		self.shown_points = {n: 0 for n in players}
+		self.flash = {n: Num() for n in players}
 		self.deck = deck_total
 		self.hands = {n: [] for n in players}
 		self.discards = {n: [] for n in players}
@@ -109,7 +121,7 @@ class Layout:
 		top = self.back_h / 2 + 64
 		bottom = H - (self.my_h / 2 + 64)
 		# the right edge is kept for the deck (middle) and the set-aside pile (top), the players share the rest
-		self.side = max(self.disc_w, self.pile_h / CARD_ASPECT) + 44
+		self.side = max(max(self.disc_w, self.pile_h / CARD_ASPECT) + 44, 210)   # wide enough for the scoreboard
 		table_w = W - self.side
 		self.cx, self.cy = table_w / 2, (top + bottom) / 2
 		rx, ry = table_w * 0.38, (bottom - top) / 2
@@ -173,6 +185,22 @@ class Layout:
 		x, y = self.disc_center(pid)
 		return x + (idx - (self.DISC_SLOTS - 1) / 2) * self.disc_step(), y
 
+	# scoreboard, bottom right: a title and a row per player (same order as the seats)
+	BOARD_ROW = 26
+	BOARD_HEAD = 30
+
+	def board_box(self):
+		h = self.BOARD_HEAD + self.BOARD_ROW * len(self.ids) + 10
+		return self.W - 14 - (self.side - 28), self.H - 14 - h, self.W - 14, self.H - 14
+
+	def board_row_y(self, pid):
+		x0, y0, x1, y1 = self.board_box()
+		return y0 + self.BOARD_HEAD + self.BOARD_ROW * (self.ids.index(pid) + 0.5)
+
+	def board_score_xy(self, pid):
+		"""Where a player's score is on the scoreboard (the right edge of its row)."""
+		return self.board_box()[2] - 26, self.board_row_y(pid)
+
 	STACK_STEP = 1.0        # px each card in a stack sits up and left of the one under it
 
 	def stack_top(self, base, count):
@@ -191,3 +219,9 @@ class Sprite:
 	"""A card that is moving around on top of the table. ws is the width scale, used for flips."""
 	def __init__(self, key, x, y, h):
 		self.key, self.x, self.y, self.h, self.ws = key, x, y, h, 1.0
+
+
+class TextSprite:
+	"""Text floating over the table, like the "+1" that flies to the scoreboard."""
+	def __init__(self, text, x, y, size, color="#f2c14e"):
+		self.text, self.x, self.y, self.size, self.color = text, x, y, size, color

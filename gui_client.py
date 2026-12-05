@@ -25,7 +25,7 @@ import protocol as proto
 from anim import Animator
 from client import Client
 from scenes import Scenes
-from table import Table, Layout, CARD_ASPECT
+from table import Table, Layout, TextSprite, CARD_ASPECT
 from Deck import CARD_NAMES, CARD_DISTRIBUTION, card_name, set_pack, card_image_path
 from HumanLogic import describe_event
 from TerminalRender import describe_round_result, card_to_str
@@ -110,7 +110,7 @@ class GuiClient(Client):
 			view = proto.view_from_turn_message(self.pid, msg)
 			self.hand = view.hand
 			self.ui.post(self.ui.show_board, view.public, view.hand, self.pid)
-			self.ui.post(self.ui.begin_turn, view, msg["timeout"])
+			self.ui.post(self.ui.begin_turn, view, msg["timeout"], time.monotonic())
 
 		elif kind == "round_over":
 			self._update(msg)
@@ -173,7 +173,7 @@ class App:
 		self.table = Table()       # what is on the table right now, the canvas is drawn from it
 		self.sprites = []          # cards in the air
 		self.animator = Animator()
-		self.scenes = Scenes(self.table, self.sprites, self.layout, self.show_board)
+		self.scenes = Scenes(self.table, self.sprites, self.layout, self.show_board, self.log)
 		self.submitted = None      # (view, deadline) of a move sent to the server and not confirmed yet
 		self._was_busy = False
 		self._had_bubbles = False
@@ -370,10 +370,11 @@ class App:
 			seen = self.table.hands[pid][0]
 			if seen != "back":
 				text += " and saw %s" % card_name(seen)
-		self.log(text)
 		if event.pid not in self.table.hands:    # joined mid game, nothing on the table to animate from
+			self.log(text)
 			return self.show_board(public, hand, pid)
-		self.animator.run(self.scenes.play(event, public, hand, pid))
+		# the log line comes after the animation, and the turn that follows is held until it is over
+		self.animator.run(self.scenes.play(event, public, hand, pid, text))
 
 	def showdown(self, public, hand, pid, result):
 		# the round is over: every hand still held is turned over (a server that sends no cards, nothing to show)
@@ -401,6 +402,27 @@ class App:
 				self.img_src[key] = Image.open(card_image_path(key)).convert("RGB")
 			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
 		return self.img_cache[k]
+
+	def _draw_board(self, L):
+		"""The scoreboard, bottom right: every player and their score. It shows shown_points, which only goes up
+		when a "+1" has arrived, so the number changes the moment the point lands."""
+		c, t = self.canvas, self.table
+		x0, y0, x1, y1 = L.board_box()
+		bubbles._round_rect(c, x0 + 2, y0 + 3, x1 + 2, y1 + 3, 12, fill="#06150d", outline="")
+		bubbles._round_rect(c, x0, y0, x1, y1, 12, fill="#0d2f20", outline="#2f8a60")
+		c.create_text((x0 + x1) / 2, y0 + 16, text="Scores", fill=MUTED, font=("Helvetica", 11, "bold"))
+		for pid in L.ids:
+			y = L.board_row_y(pid)
+			name = t.names.get(pid, "?")
+			if len(name) > 14:
+				name = name[:13] + "…"
+			alive = t.alive.get(pid, True)
+			color = (t.colors.get(pid) or FG)
+			c.create_text(x0 + 14, y, text=name, anchor="w", fill=color if alive else MUTED, font=("Helvetica", 12, "bold" if pid == t.me else "normal"))
+			f = t.flash[pid].v if pid in t.flash else 0.0
+			sx, sy = L.board_score_xy(pid)
+			c.create_text(sx, sy, text=str(t.shown_points.get(pid, 0)), anchor="center",
+				fill=bubbles.mix(FG, ACCENT, f), font=("Helvetica", 14 + round(6 * f), "bold"))
 
 	# A mat only lights up while a target is being picked, and only the ones that can be picked.
 	def _hover_move(self, e):
@@ -479,7 +501,7 @@ class App:
 				tags.append("PROTECTED")
 			label = "%s%s" % (t.names[pid], " (you)" if pid == me else "")
 			if not t.in_lobby:
-				label += "  (%d pts)" % t.points.get(pid, 0)
+				label += "  (%d pts)" % t.shown_points.get(pid, 0)
 			if tags:
 				label += "\n" + ", ".join(tags)
 			px, py = L.plate_xy(pid)
@@ -526,9 +548,16 @@ class App:
 			self._draw_stack(L, ax, ay, t.aside, L.disc_h)
 			c.create_text(ax, ay + L.disc_h / 2 + 12, text="Set aside: %d" % t.aside, fill=FG, font=("Helvetica", 11))
 
-		# cards in the air, on top of everything
+		self._draw_board(L)
+
+		# cards in the air (and "+1"s on their way to the scoreboard), on top of everything
 		for sp in self.sprites:
-			c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
+			if isinstance(sp, TextSprite):
+				size = max(8, int(sp.size))
+				c.create_text(sp.x + 2, sp.y + 3, text=sp.text, fill="#06150d", font=("Helvetica", size, "bold"))
+				c.create_text(sp.x, sp.y, text=sp.text, fill=sp.color, font=("Helvetica", size, "bold"))
+			else:
+				c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
 
 		# chat bubbles over the top, they may cover other players' things for a moment
 		now = time.monotonic()
@@ -566,10 +595,12 @@ class App:
 
 	# ------------------------------------------------------------ taking a turn
 
-	def begin_turn(self, view, timeout):
+	def begin_turn(self, view, timeout, received=None):
 		self.view = view
 		self.pending = list(view.legal_actions)
-		self.turn_deadline = time.monotonic() + timeout
+		# the server's clock started when it sent the turn, so count from then, not from when the animations
+		# in front of it finished
+		self.turn_deadline = (received if received is not None else time.monotonic()) + timeout
 		self.selectable = {a.card_index for a in self.pending}
 		self.target_choices = None
 		self.redraw()

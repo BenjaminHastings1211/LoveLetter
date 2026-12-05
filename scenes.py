@@ -10,7 +10,7 @@ Adding a new effect = write a method here that returns a Seq/Par of fly() and fr
 """
 
 from anim import Seq, Par, Wait, Tween, Call, Lazy, ease_in_out, ease_out
-from table import Sprite, CARD_ASPECT
+from table import Sprite, TextSprite, CARD_ASPECT
 
 FLY = 0.6        # seconds for one card to cross the table
 STAGGER = 0.22   # gap between cards in the deal
@@ -22,11 +22,12 @@ def ease_in(t):
 
 
 class Scenes:
-	def __init__(self, table, sprites, layout_fn, on_commit):
+	def __init__(self, table, sprites, layout_fn, on_commit, log=None):
 		self.t = table
 		self.sprites = sprites          # live Sprites, drawn on top of the table by the GUI
 		self.layout = layout_fn
 		self.on_commit = on_commit
+		self.log = log or (lambda text: None)   # a line for the log, written when the scene gets to it
 
 	# ------------------------------------------------------------ building blocks
 
@@ -279,7 +280,8 @@ class Scenes:
 		def build():
 			t = self.t
 			order = [p for p in t.order() if p in shown]
-			steps = [self.face_off(order, shown, [p for p in order if p not in winners], [p for p in order if p in winners], "seats", "pile", True)]
+			steps = [self.face_off(order, shown, [p for p in order if p not in winners], [p for p in order if p in winners], "seats", "pile", True),
+				Wait(PAUSE), self.award_all(public=public)]
 
 			def finish():
 				self.on_commit(public, hand, me)
@@ -289,6 +291,50 @@ class Scenes:
 					t.hands[pid] = []
 			steps.append(Call(finish))
 			return Seq(*steps)
+		return Lazy(build)
+
+	def award(self, pid, slot=0):
+		"""One point: a "+1" grows over the player's mat, glides to their row on the scoreboard, and the score
+		goes up when it arrives. `slot` shifts where it starts so several for the same player do not sit on top
+		of each other."""
+		def build():
+			t, L = self.t, self.layout()
+
+			def add_point():
+				t.shown_points[pid] = t.shown_points.get(pid, 0) + 1
+
+			if pid not in L.seat:
+				return Call(add_point)
+			x0, y0, x1, y1 = L.mat(pid)
+			sx, sy = (x0 + x1) / 2 + slot * 46, (y0 + y1) / 2
+			ex, ey = L.board_score_xy(pid)
+			sp = TextSprite("+1", sx, sy, 14)
+			flash = t.flash[pid]
+
+			def land():
+				self.sprites.remove(sp)
+				add_point()
+			return Seq(
+				Call(lambda: self.sprites.append(sp)),
+				Tween(sp, {"size": 52, "y": sy - 36}, 0.45, ease_out),        # pops up big over the mat
+				Wait(0.2),
+				Tween(sp, {"x": ex, "y": ey, "size": 24}, 0.8, ease_in_out),  # glides over to the scoreboard
+				Call(land),
+				Tween(flash, {"v": 1.0}, 0.12, ease_out),                     # the score flashes as it goes up
+				Tween(flash, {"v": 0.0}, 0.5))
+		return Lazy(build)
+
+	def award_all(self, awards=None, public=None):
+		"""Points as separate +1s: one after the other for the same player (so they never pile up) and slightly
+		staggered between players. awards = {pid: how many}; if it is not given, whatever public.points is
+		ahead of the scoreboard (looked at when this is reached, so earlier +1s are already counted)."""
+		def build():
+			t = self.t
+			got = awards if awards is not None else {p: v - t.shown_points.get(p, 0) for p, v in public.points.items()}
+			steps = []
+			for i, (pid, n) in enumerate([(p, n) for p, n in got.items() if n > 0]):
+				steps.append(Seq(Wait(i * 0.25), *[Seq(self.award(pid, k), Wait(0.3)) for k in range(n)]))
+			return Par(*steps) if steps else Wait(0)
 		return Lazy(build)
 
 	def to_aside(self):
@@ -327,9 +373,10 @@ class Scenes:
 		steps.append(Call(lambda: self.on_commit(public, hand, me)))
 		return Seq(*steps)
 
-	def play(self, ev, public, hand, me):
+	def play(self, ev, public, hand, me, text=None):
 		"""A card is played: it flies to the pile and turns face up, then whatever it did
-		(swap, Priest peek, Baron comparison, forced discard, replacement draw), then the next player draws.
+		(swap, Priest peek, Baron comparison, forced discard, replacement draw). Then its line goes in the log
+		(`text`), a point it earned flies to the scoreboard, and the next player draws.
 		public/hand are the state after the event."""
 		steps = [self.to_discard(ev.pid, ev.card_value)]
 		if ev.swap and ev.target_pid is not None:
@@ -342,8 +389,19 @@ class Scenes:
 			steps += [Wait(PAUSE), self.to_discard(ev.discard_by, ev.discard)]
 			if ev.card_value == 5 and ev.eliminated is None and ev.target_pid is not None:
 				steps += [Wait(PAUSE), self.draw(ev.target_pid, hand[0].value if (ev.target_pid == me and hand) else None)]
+		# the action has played out: now say what happened, and score it
+		if text:
+			steps.append(Call(lambda: self.log(text)))
+		if ev.point_for is not None:      # a Guard hit; the round win (if this ended the round) comes with the showdown
+			steps += [Wait(PAUSE / 2), self.award_all({ev.point_for: 1})]
 		nxt = public.turn_player_id
 		if nxt is not None:
 			steps += [Wait(PAUSE), self.draw(nxt, hand[-1].value if (nxt == me and hand) else None, "deck")]
-		steps.append(Call(lambda: self.on_commit(public, hand, me)))
+
+		def commit():
+			# the real points may already include the round win, the scoreboard waits for the showdown to show it
+			keep = dict(self.t.shown_points)
+			self.on_commit(public, hand, me)
+			self.t.shown_points = keep
+		steps.append(Call(commit))
 		return Seq(*steps)
