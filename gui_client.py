@@ -16,9 +16,11 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import simpledialog, messagebox
+from tkinter import font as tkfont
 
 from PIL import Image, ImageTk
 
+import bubbles
 import protocol as proto
 from anim import Animator
 from client import Client
@@ -73,6 +75,7 @@ class GuiClient(Client):
 
 		elif kind == "chat":
 			self.ui.post(self.ui.log_chat, msg["name"], msg["color"], msg["text"])
+			self.ui.post_now(self.ui.chat_bubble, msg["pid"], msg["name"], msg["text"])   # not held back by animations
 
 		elif kind == "notice":
 			self.ui.post(self.ui.log, msg["text"], "head")
@@ -167,6 +170,9 @@ class App:
 		self.scenes = Scenes(self.table, self.sprites, self.layout, self.show_board)
 		self.submitted = None      # (view, deadline) of a move sent to the server and not confirmed yet
 		self._was_busy = False
+		self.fast = queue.Queue()  # things shown at once, not held back by animations (chat bubbles)
+		self.bubbles = {}          # seat key -> {"lines", "t0", "dur"}, one per player, the newest message wins
+		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=12)
 		self.selectable = None     # hand indexes that can be clicked right now
 		self.target_choices = None # pid -> callback while a target is being picked
 		self.img_src = {}
@@ -219,8 +225,19 @@ class App:
 	def post(self, fn, *args):
 		self.queue.put((fn, args))
 
+	def post_now(self, fn, *args):
+		self.fast.put((fn, args))
+
 	def drain(self):
-		self.animator.update(time.monotonic())
+		now = time.monotonic()
+		try:
+			while True:
+				fn, args = self.fast.get_nowait()
+				fn(*args)
+		except queue.Empty:
+			pass
+		self.bubbles = {k: b for k, b in self.bubbles.items() if now - b["t0"] < b["dur"]}
+		self.animator.update(now)
 		# server messages are shown in order, the next one waits until the animation playing now is over
 		try:
 			while not self.animator.busy:
@@ -228,7 +245,7 @@ class App:
 				fn(*args)
 		except queue.Empty:
 			pass
-		if self.animator.busy or self._was_busy:
+		if self.animator.busy or self._was_busy or self.bubbles:
 			self.redraw()
 		self._was_busy = self.animator.busy
 		self._tick()
@@ -283,6 +300,15 @@ class App:
 		self.logbox.insert("end", text + "\n", base)
 		self.logbox.see("end")
 		self.logbox.configure(state="disabled")
+
+	def chat_bubble(self, pid, name, text):
+		# the seat is the sender's pid, in the lobby (where seats are keyed by name) their name
+		key = pid if pid in self.table.names else name if name in self.table.names else None
+		text = bubbles.clip(text)
+		if key is None or not text:
+			return
+		self.bubbles[key] = {"lines": bubbles.wrap(text, self.bubble_font.measure), "t0": time.monotonic(), "dur": bubbles.duration(text)}
+		self.redraw()
 
 	def log_chat(self, name, color, text):
 		self.log(text, prefix=(name + ": ", (self._color_tag(color),) if color else ()), chat=True)
@@ -448,6 +474,17 @@ class App:
 		# cards in the air, on top of everything
 		for sp in self.sprites:
 			c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
+
+		# chat bubbles over the top, they may cover other players' things for a moment
+		now = time.monotonic()
+		for key, b in self.bubbles.items():
+			ph = bubbles.phase(now - b["t0"], b["dur"])
+			if ph is None or key not in L.seat:
+				continue
+			line_h = self.bubble_font.metrics("linespace")
+			size = (max(self.bubble_font.measure(s) for s in b["lines"]) + 2 * bubbles.PAD, line_h * len(b["lines"]) + 2 * bubbles.PAD)
+			box = bubbles.place(L.mat(key), size, (W, H))
+			bubbles.draw(c, b["lines"], line_h, box, ph[0], ph[1], TABLE)
 
 	def end_round(self, text, game_over):
 		self.clear_turn()
