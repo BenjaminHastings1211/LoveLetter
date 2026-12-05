@@ -465,11 +465,7 @@ class GameController:
 		pass
 
 	def _play_8(self, pid, action, event):
-		# eliminate self
+		# playing it eliminates you, like any elimination you discard the card you still hold (the played card
+		# is already on the pile, so event.discard is that other card)
 		event.target_pid = pid
-		event.discard = 8
-		event.discard_by = pid
-		event.eliminated = pid
-		self.players_map[pid].hand.clear()
-		self.public_state.alive[pid] = False
-		self.public_state.players_remaining -= 1
+		self._eliminate(pid, event)

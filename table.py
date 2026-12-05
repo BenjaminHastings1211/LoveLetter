@@ -4,8 +4,6 @@ No Tk here. The GUI draws from a Table; animations change the Table step by step
 finish by sync()ing it to the authoritative state from the server.
 """
 
-import math
-
 CARD_ASPECT = 178 / 126      # sprite height / width
 
 
@@ -30,6 +28,7 @@ class Table:
 		self.shift = {}        # pid -> Shift
 		self.aside = 0         # face-down pile set aside at the start of the round (burned card, plus 3 removed in a 2 player game)
 		self.aside_used = 0    # taken off the top of it since the round started
+		self.in_lobby = False  # waiting for the game to start: seats and a full deck, no points yet
 
 	def _copy_public(self, public, me):
 		self.me = me
@@ -42,8 +41,24 @@ class Table:
 		self.deck = public.cards_remaining
 		self.shift = {p: Shift() for p in self.names}
 
+	def lobby(self, players, me, deck_total):
+		"""The table before the game starts: a seat per player in join order, the full deck in place.
+		The lobby only knows names, so those stand in for player ids until the round starts."""
+		self.__init__()
+		self.in_lobby = True
+		self.me = me
+		self.names = {n: n for n in players}
+		self.alive = {n: True for n in players}
+		self.protected = {n: False for n in players}
+		self.points = {n: 0 for n in players}
+		self.deck = deck_total
+		self.hands = {n: [] for n in players}
+		self.discards = {n: [] for n in players}
+		self.shift = {n: Shift() for n in players}
+
 	def sync(self, public, hand, me):
 		"""Snap to the real state (what the server says is true)."""
+		self.in_lobby = False
 		self._copy_public(public, me)
 		self.discards = {p: list(public.discards_by_player.get(p, [])) for p in self.names}
 		self.hands = {}
@@ -58,6 +73,7 @@ class Table:
 
 	def begin_round(self, public, me, deck_total):
 		"""Empty table with a full deck, ready for the deal animation."""
+		self.in_lobby = False
 		self._copy_public(public, me)
 		self.turn = None
 		self.deck = deck_total
@@ -83,20 +99,34 @@ class Layout:
 		self.W, self.H, self.ids, self.me = W, H, ids, me
 		n = len(ids)
 		self.my_h = max(80, min(260, H * 0.21))        # my cards
-		self.disc_h = self.my_h * 0.72                 # discard stacks
-		self.back_h = self.my_h * 0.62                 # opponents' hands
+		# discard stacks, opponents' hands, the deck and the set-aside pile are all the same size, a bit smaller than mine
+		self.disc_h = self.back_h = self.pile_h = self.my_h * 0.78
 		self.disc_w = self.disc_h / CARD_ASPECT
-		self.pile_h = self.disc_h * 0.75               # the deck
 
 		# top and bottom seats keep room for their name plates, the rest of the table is spread between them
-		top = self.back_h / 2 + 46
-		bottom = H - (self.my_h / 2 + 46)
-		self.cx, self.cy = W / 2, (top + bottom) / 2
-		rx, ry = W * 0.36, (bottom - top) / 2
+		top = self.back_h / 2 + 64
+		bottom = H - (self.my_h / 2 + 64)
+		# the right edge is kept for the deck (middle) and the set-aside pile (top), the players share the rest
+		self.side = max(self.disc_w, self.pile_h / CARD_ASPECT) + 44
+		table_w = W - self.side
+		self.cx, self.cy = table_w / 2, (top + bottom) / 2
+		rx, ry = table_w * 0.38, (bottom - top) / 2
+		# The seats form a square (2 x 2), filled clockwise: you bottom left, the 1st other player above you,
+		# the 2nd to the right of them, the 3rd to the right of you. With only 2 players it is one centred column.
+		if n <= 2:
+			slots = [(0.0, 1.0), (0.0, -1.0)]
+		else:
+			slots = [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0)]
+			rx = table_w * 0.31
 		self.seat = {}
+		self.aim = {}            # where a seat's discards and big cards head for: the middle of the table
+		self.plate_below = set() # seats on the bottom row put the name plate under the hand
 		for k, pid in enumerate(ids):
-			ang = math.pi / 2 + 2 * math.pi * k / n
-			self.seat[pid] = (self.cx + rx * math.cos(ang), self.cy + ry * math.sin(ang))
+			fx, fy = slots[min(k, len(slots) - 1)]
+			self.seat[pid] = (self.cx + rx * fx, self.cy + ry * fy)
+			self.aim[pid] = (self.cx, self.cy)
+			if fy == 1.0:
+				self.plate_below.add(pid)
 
 	def hand_h(self, pid):
 		return self.my_h if pid == self.me else self.back_h
@@ -109,11 +139,12 @@ class Layout:
 	def plate_xy(self, pid):
 		sx, sy = self.seat[pid]
 		h = self.hand_h(pid)
-		return sx, (sy + h / 2 + 22) if pid == self.me else (sy - h / 2 - 22)
+		return sx, (sy + h / 2 + 22) if pid in self.plate_below else (sy - h / 2 - 22)
 
 	def disc_center(self, pid):
 		sx, sy = self.seat[pid]
-		return sx + (self.cx - sx) * 0.55, sy + (self.cy - sy) * 0.55
+		ax, ay = self.aim[pid]
+		return sx + (ax - sx) * 0.5, sy + (ay - sy) * 0.5
 
 	def disc_step(self):
 		return self.disc_w * 0.34
@@ -124,10 +155,10 @@ class Layout:
 		return x + (idx - 2) * self.disc_step(), y
 
 	def deck_xy(self):
-		return self.cx, self.cy
+		return self.W - 16 - max(self.disc_w, self.pile_h / CARD_ASPECT) / 2, self.cy
 
 	def aside_xy(self):
-		return 16 + self.disc_w / 2, 16 + self.disc_h / 2
+		return self.W - 16 - max(self.disc_w, self.pile_h / CARD_ASPECT) / 2, 16 + self.disc_h / 2
 
 
 class Sprite:

@@ -92,7 +92,10 @@ def describe_event(names, event):
 		lines.append("%s played %s"%(actor, card))
 
 	elif event.card_value == 8:
-		lines.append("%s discarded %s and lost"%(actor, card_name(event.discard)))
+		if event.discard is not None:
+			lines.append("%s played %s and lost, discarding %s"%(actor, card, card_name(event.discard)))
+		else:
+			lines.append("%s played %s and lost"%(actor, card))
 
 	if event.eliminated is not None and event.card_value != 8:
 		lines.append("%s was eliminated"%names[event.eliminated])

@@ -24,7 +24,7 @@ from anim import Animator
 from client import Client
 from scenes import Scenes
 from table import Table, Layout, CARD_ASPECT
-from Deck import CARD_NAMES, card_name, set_pack, card_image_path
+from Deck import CARD_NAMES, CARD_DISTRIBUTION, card_name, set_pack, card_image_path
 from HumanLogic import describe_event
 from TerminalRender import describe_round_result, card_to_str
 
@@ -288,17 +288,21 @@ class App:
 		self.log(text, prefix=(name + ": ", (self._color_tag(color),) if color else ()), chat=True)
 
 	def joined(self, name, token, host):
+		self.my_name = name
 		self.status.configure(text="Joined as %s" % name)
 		self.log("Joined as %s. To reclaim your seat after a disconnect: --token %s" % (name, token))
 		if host:
 			self.log("You are the host. Type /start to start the game, /end to go back to the lobby, /help for more.", "head")
 
 	def show_lobby(self, players, max_players, host=None, colors=None):
-		if self.table.names:   # coming back from a game the host ended: wipe the table
+		if self.table.names and not self.table.in_lobby:   # coming back from a game the host ended
 			self.clear_turn()
-			self.table.__init__()
-			self.sprites.clear()
-			self.redraw()
+		# the table is up already: a seat for everyone who has joined and the deck where it will be dealt from,
+		# so when the game starts the deal just plays on this table
+		me = getattr(self, "my_name", None) or self.client.name
+		self.table.lobby(players, me if me in players else None, sum(CARD_DISTRIBUTION))
+		self.sprites.clear()
+		self.redraw()
 		count = "%d/%d" % (len(players), max_players) if max_players else str(len(players))
 		self.status.configure(text="Lobby (%s): %s" % (count, ", ".join(players)))
 		self.info.configure(text="Waiting for %s to start the game" % (host or "the host"))
@@ -399,10 +403,13 @@ class App:
 				tags.append("OUT")
 			elif t.protected.get(pid):
 				tags.append("PROTECTED")
-			label = "%s%s  (%d pts)" % (t.names[pid], " (you)" if pid == me else "", t.points.get(pid, 0))
+			label = "%s%s" % (t.names[pid], " (you)" if pid == me else "")
+			if not t.in_lobby:
+				label += "  (%d pts)" % t.points.get(pid, 0)
 			if tags:
 				label += "\n" + ", ".join(tags)
 			px, py = L.plate_xy(pid)
+			grow(px - 70, py - 19, px + 70, py + 19)   # always room for the second line (OUT / PROTECTED), so the mat never changes size
 			txt = c.create_text(px, py, text=label, fill=(t.colors.get(pid) or FG) if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
 			items.append(txt)
 			grow(*c.bbox(txt))
