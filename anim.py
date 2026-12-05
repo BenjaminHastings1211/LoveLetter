@@ -124,9 +124,15 @@ class Par(Anim):
 
 
 class Animator:
+	"""Runs animations on its own clock. `speed` scales that clock (2.0 = everything twice as fast, 0.5 = half),
+	so every Wait, Tween and flight in every animation follows it without knowing about it."""
+
 	def __init__(self):
 		self._pending = []
 		self._live = []
+		self.speed = 1.0
+		self._clock = 0.0
+		self._last = None
 
 	@property
 	def busy(self):
@@ -136,8 +142,11 @@ class Animator:
 		self._pending.append(anim)
 
 	def update(self, now):
+		if self._last is not None:
+			self._clock += max(0.0, now - self._last) * self.speed
+		self._last = now
 		for a in self._pending:
-			a.start(now)
+			a.start(self._clock)
 		self._live += self._pending
 		self._pending = []
-		self._live = [a for a in self._live if not a.update(now)]
+		self._live = [a for a in self._live if not a.update(self._clock)]

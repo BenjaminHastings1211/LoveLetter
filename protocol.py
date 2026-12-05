@@ -18,6 +18,7 @@ server -> client:
 	{"type":"event", "event":{...redacted...}, "public":..., "hand":[...]}
 	{"type":"round_over", "result":{...}, "public":..., "game_over":bool}
 	{"type":"chat", "pid":n, "name":s, "color":"#rrggbb", "text":s}
+	{"type":"pace", "pace":"fast"|"normal"|"slow"}       # animation speed everyone should use (also in "state"), set by the host's /pace
 	{"type":"notice", "text":s}                          # server message (host changed, game ended, ...)
 	{"type":"timeout"}                                   # you ran out of time, a move was played for you
 

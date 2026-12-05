@@ -30,6 +30,9 @@ from Deck import CARD_NAMES, CARD_DISTRIBUTION, card_name, set_pack, card_image_
 from HumanLogic import describe_event
 from TerminalRender import describe_round_result, card_to_str
 
+# animation speed per pace the host can pick (1.0 = the speed the animations are written at)
+PACE_SPEED = {"fast": 1.8, "normal": 1.0, "slow": 0.6}
+
 FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
 
 BG = "#1e2a38"
@@ -69,6 +72,8 @@ class GuiClient(Client):
 		kind = msg.get("type")
 		if "hand" in msg:
 			self.hand = proto.hand_from_list(msg["hand"])
+		if "pace" in msg:      # the host's /pace, also sent when we join, takes effect at once
+			self.ui.post_now(self.ui.set_pace, msg["pace"])
 
 		if kind == "lobby":
 			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"], msg["host"], dict(self.colors))
@@ -304,6 +309,9 @@ class App:
 		self.logbox.see("end")
 		self.logbox.configure(state="disabled")
 
+	def set_pace(self, pace):
+		self.animator.speed = PACE_SPEED.get(pace, 1.0)
+
 	def chat_bubble(self, pid, name, text):
 		# the seat is the sender's pid, in the lobby (where seats are keyed by name) their name
 		key = pid if pid in self.table.names else name if name in self.table.names else None
@@ -321,7 +329,7 @@ class App:
 		self.status.configure(text="Joined as %s" % name)
 		self.log("Joined as %s. To reclaim your seat after a disconnect: --token %s" % (name, token))
 		if host:
-			self.log("You are the host. Type /start to start the game, /exit to go back to the lobby, /help for more.", "head")
+			self.log("You are the host. Type /start to start the game, /exit to go back to the lobby, /pace to speed up or slow down animations, /help for more.", "head")
 
 	def show_lobby(self, players, max_players, host=None, colors=None):
 		if self.table.names and not self.table.in_lobby:   # coming back from a game the host ended

@@ -107,12 +107,16 @@ def ansi(text, color):
 	return "\x1b[38;2;%d;%d;%dm%s\x1b[0m" % (r, g, b, text)
 
 
+PACES = ("fast", "normal", "slow")   # how quickly the clients play their animations, the host picks with /pace
+
+
 class Server:
 	def __init__(self, point_threshold=7, pack=None):
 		if pack is not None:
 			load_pack(pack)
 		self.point_threshold = point_threshold
 		self.host_pid = None  # first human in the room, may use /start and /exit
+		self.pace = "normal"  # animation speed for everyone, see PACES
 		self.game = GameController(point_threshold)
 		self.sessions = {}    # pid -> Session
 		self.by_token = {}    # token -> Session
@@ -313,7 +317,9 @@ class Server:
 	# "/command" typed into chat: only ever goes to the server, other players never see it
 	def _host_command(self, conn, session, req_id, text):
 		command = text.split()[0].lower()
-		handlers = {"/start": self.cmd_start, "/exit": self.cmd_end, "/help": self._cmd_help}
+		args = text.split()[1:]
+		handlers = {"/start": lambda: self.cmd_start(), "/exit": lambda: self.cmd_end(), "/help": lambda: self._cmd_help(),
+			"/pace": lambda: self._cmd_pace(args)}
 		handler = handlers.get(command)
 		if handler is None:
 			conn.reply(req_id, False, error="unknown command %s (try /help)" % command)
@@ -327,9 +333,18 @@ class Server:
 				conn.reply(req_id)
 				log.info("host %s used %s", session.name, command)
 
+	def _cmd_pace(self, args):
+		if len(args) != 1 or args[0].lower() not in PACES:
+			return "usage: /pace %s (now: %s)" % ("|".join(PACES), self.pace)
+		self.pace = args[0].lower()
+		for s in self.sessions.values():
+			s.push({"type": "pace", "pace": self.pace})
+		self._notice("Pace of play: %s" % self.pace)
+
 	def _cmd_help(self):
 		host = self.sessions[self.host_pid]
-		for line in ("Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby", "/help - show this list"):
+		for line in ("Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby",
+			"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace, "/help - show this list"):
 			host.push({"type": "notice", "text": line})
 
 	def _cmd_play(self, conn, session, req_id, msg):
@@ -366,6 +381,7 @@ class Server:
 			"players": [game.players_map[pid].name for pid in game.players],
 			"colors": self._colors(),
 			"host": self._host_name(),
+			"pace": self.pace,
 		}
 		if game.state != LOBBY:
 			msg["public"] = proto.public_to_dict(game.public_state)
