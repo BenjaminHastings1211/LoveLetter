@@ -2,8 +2,9 @@
 Love Letter server. One game room, one TCP connection per player (see protocol.py).
 
 Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
-Console:  type commands in this terminal:  start | end | bot [name] | players | help | quit
-Host:     the first human to join; sends /start, /exit, /pace, /pack, /points, /help as chat (never shown to other players)
+Console:  type commands in this terminal:  start | end | bot add n | bot remove n | players | help | quit
+Host:     the first human to join; sends /start, /exit, /pace, /pack, /points, /bot, /help as chat (never shown to other players)
+Bots:     `bot add n` spawns n bot.py processes that connect to this server like any client (random moves, 2s delay)
 
 The server is authoritative: clients only ever send a requested action, the
 GameController validates it against the legal actions. Everything runs on one
@@ -17,6 +18,7 @@ import logging
 import os
 import re
 import secrets
+import subprocess
 import sys
 
 import protocol as proto
@@ -31,7 +33,7 @@ log = logging.getLogger("server")
 
 TURN_TIMEOUT = 60              # seconds a connected player has to move
 DISCONNECTED_TURN_TIMEOUT = 3  # a player whose connection dropped is auto-played quickly
-BOT_DELAY = 1.0                # pause before a bot moves so humans can follow along
+BOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py")   # bots are separate processes that join over TCP
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
 MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
@@ -124,6 +126,9 @@ class Server:
 		self._turn_serial = 0
 		self._stop = asyncio.Event()
 		self._stdin_buffer = b""
+		self.bot_key = secrets.token_hex(16)   # only the bot processes we spawn know it, it marks a join as a bot
+		self.bots = {}        # bot name -> subprocess.Popen
+		self.address = ("127.0.0.1", 9000)   # where bots connect, set in run()
 
 	def colorize(self, text):
 		names = sorted((s.name for s in self.sessions.values() if s.color), key=len, reverse=True)
@@ -237,6 +242,7 @@ class Server:
 			self.game.remove_player(session.pid)
 			del self.sessions[session.pid]
 			del self.by_token[session.token]
+			self._reap_bot(session.name)
 			self._ensure_host()
 			self._broadcast_lobby()
 			return
@@ -274,24 +280,26 @@ class Server:
 			conn.reply(req_id, False, error="name must be 1-%d printable characters" % MAX_NAME_LENGTH)
 			return None
 		name = name.strip()
+		bot_key = msg.get("bot_key")
+		is_bot = isinstance(bot_key, str) and secrets.compare_digest(bot_key, self.bot_key)
 
 		try:
-			player = self.game.add_player(name, HUMAN)
+			player = self.game.add_player(name, AGENT if is_bot else HUMAN)
 		except GameError as e:
 			conn.reply(req_id, False, error=str(e))
 			return None
 
-		session = Session(player.id, name, secrets.token_hex(16), color=self._pick_color())
+		session = Session(player.id, name, secrets.token_hex(16), is_bot=is_bot, color=self._pick_color())
 		session.conn = conn
 		self.sessions[player.id] = session
 		self.by_token[session.token] = session
 		self.game.public_state.colors[player.id] = session.color
-		if self.host_pid is None:
+		if self.host_pid is None and not is_bot:
 			self.host_pid = session.pid
 
 		conn.reply(req_id, pid=session.pid, token=session.token, name=name, color=session.color,
 			host=self.host_pid == session.pid, rejoined=False, pack=proto.pack_to_dict())
-		log.info("%s joined%s", name, " as host" if self.host_pid == session.pid else "")
+		log.info("%s joined%s", name, " as host" if self.host_pid == session.pid else (" (bot)" if is_bot else ""))
 		self._broadcast_lobby()
 		return session
 
@@ -320,7 +328,7 @@ class Server:
 		args = text.split()[1:]
 		handlers = {"/start": lambda: self.cmd_start(), "/exit": lambda: self.cmd_end(), "/help": lambda: self._cmd_help(),
 			"/pace": lambda: self._cmd_pace(args), "/pack": lambda: self._cmd_pack(args),
-			"/points": lambda: self._cmd_points(args)}
+			"/points": lambda: self._cmd_points(args), "/bot": lambda: self.cmd_bot(args)}
 		handler = handlers.get(command)
 		if handler is None:
 			conn.reply(req_id, False, error="unknown command %s (try /help)" % command)
@@ -389,6 +397,7 @@ class Server:
 		for line in ("Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby",
 			"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace,
 			"/pack [name] - list the card packs, or switch to one between rounds (now: %s)" % PACK["id"], "/points <n> - points needed to win, %d-%d, in the lobby only (now: %d)" % (MIN_POINTS, MAX_POINTS, self.point_threshold),
+				"/bot add <n> | /bot remove <n> - add or remove bots, in the lobby only",
 			"/help - show this list"):
 			host.push({"type": "notice", "text": line})
 
@@ -514,10 +523,6 @@ class Server:
 		serial = self._turn_serial
 		loop = asyncio.get_running_loop()
 
-		if session.is_bot:
-			self._timer = loop.call_later(BOT_DELAY, self._bot_move, pid, serial)
-			return
-
 		if session.conn is not None:
 			session.push(proto.turn_message(self.game.view_for(pid), TURN_TIMEOUT))
 			timeout = TURN_TIMEOUT
@@ -535,19 +540,6 @@ class Server:
 		log.info("%s timed out, playing a default action", self.sessions[pid].name)
 		self.sessions[pid].push({"type": "timeout"})
 		self._publish(self.game.play(pid, default_action(view)))
-
-	def _bot_move(self, pid, serial):
-		if not self._turn_is_current(pid, serial):
-			return
-		view = self.game.view_for(pid)
-		try:
-			action = self.game.players_map[pid].decide(view)
-			if action not in view.legal_actions:
-				raise GameError("bot returned an illegal action")
-		except Exception:
-			log.exception("bot failed, playing a default action")
-			action = default_action(view)
-		self._publish(self.game.play(pid, action))
 
 	# ------------------------------------------------------------ server console
 
@@ -576,10 +568,11 @@ class Server:
 		self._turn_serial += 1
 
 		old = [self.sessions[pid] for pid in self.game.players]
-		keep = [s for s in old if s.is_bot or s.conn is not None]
+		keep = [s for s in old if s.conn is not None]   # bots are connections too, a dead one is dropped
 		for s in old:
-			if s not in keep and s.token is not None:
+			if s not in keep:
 				del self.by_token[s.token]
+				self._reap_bot(s.name)
 
 		self.game = GameController(self.point_threshold)
 		self.sessions = {}
@@ -596,17 +589,62 @@ class Server:
 		self._notice("The host ended the game, back in the lobby")
 		self._broadcast_lobby()
 
-	def cmd_bot(self, name=None):
-		name = name or "Bot%d" % (len(self.sessions) + 1)
+	# bot add <n> / bot remove <n>, returns an error message or None. Bots are separate bot.py processes that
+	# join over TCP like any client, so they show up in the lobby once they have connected.
+	def cmd_bot(self, args):
+		usage = "usage: bot add <n> | bot remove <n>"
+		if not args or args[0].lower() not in ("add", "remove") or len(args) > 2:
+			return usage
 		try:
-			player = self.game.add_player(name, AGENT)
-		except GameError as e:
-			print(e)
+			n = int(args[1]) if len(args) == 2 else 1
+		except ValueError:
+			return usage
+		if n < 1:
+			return usage
+		if self.game.state != LOBBY:
+			return "bots can only be added or removed in the lobby, end the game first"
+
+		if args[0].lower() == "add":
+			pending = sum(1 for name in self.bots if name not in self._session_names())   # spawned, not connected yet
+			free = MAX_PLAYERS - len(self.game.players) - pending
+			if n > free:
+				return "no room for %d more bot%s (%d free seat%s)" % (n, "" if n == 1 else "s", free, "" if free == 1 else "s")
+			for _ in range(n):
+				self._spawn_bot()
+			log.info("Added %d bot%s", n, "" if n == 1 else "s")
 			return
-		self.sessions[player.id] = Session(player.id, name, None, is_bot=True, color=self._pick_color())
-		self.game.public_state.colors[player.id] = self.sessions[player.id].color
-		print("Added bot %s" % name)
-		self._broadcast_lobby()
+
+		if not self.bots:
+			return "there are no bots"
+		for name in list(self.bots)[::-1][:n]:   # newest first
+			proc = self.bots.pop(name)
+			proc.terminate()
+			proc.wait()   # the signal is instant, this only reaps the process
+			for s in self.sessions.values():
+				if s.name == name and s.conn is not None:
+					s.conn.close()   # the lobby clean-up runs when the connection handler sees it
+		log.info("Removed up to %d bot%s", n, "" if n == 1 else "s")
+
+	def _session_names(self):
+		return {s.name for s in self.sessions.values()}
+
+	def _spawn_bot(self):
+		taken = self._session_names() | set(self.bots)
+		number = 1
+		while "Bot%d" % number in taken:
+			number += 1
+		name = "Bot%d" % number
+		host, port = self.address
+		self.bots[name] = subprocess.Popen(
+			[sys.executable, BOT_SCRIPT, name, "--host", host, "--port", str(port)],
+			env={**os.environ, "LOVELETTER_BOT_KEY": self.bot_key}, stdin=subprocess.DEVNULL)
+
+	# the bot's connection is gone for good, make sure its process is too
+	def _reap_bot(self, name):
+		proc = self.bots.pop(name, None)
+		if proc is not None:
+			proc.terminate()
+			proc.wait()
 
 	def cmd_players(self):
 		if not self.sessions:
@@ -644,18 +682,21 @@ class Server:
 			if error:
 				print(error)
 		elif cmd == "bot":
-			self.cmd_bot(args[0] if args else None)
+			error = self.cmd_bot(args)
+			if error:
+				print(error)
 		elif cmd == "players":
 			self.cmd_players()
 		elif cmd in ("quit", "exit", "stop"):
 			self._stop.set()
 		else:
-			print("commands: start | end | bot [name] | players | quit")
+			print("commands: start | end | bot add n | bot remove n | players | quit")
 
 	# ------------------------------------------------------------ lifecycle
 
 	async def run(self, host, port):
 		server = await asyncio.start_server(self.handle_client, host, port, limit=proto.MAX_LINE)
+		self.address = ("127.0.0.1" if host in ("0.0.0.0", "", "::") else host, port)
 		loop = asyncio.get_running_loop()
 		try:
 			loop.add_reader(sys.stdin.fileno(), self.on_console_data)
@@ -663,7 +704,7 @@ class Server:
 			log.warning("console input not available")
 
 		print("Listening on %s:%d" % (host, port))
-		print("commands: start | end | bot [name] | players | quit")
+		print("commands: start | end | bot add n | bot remove n | players | quit")
 
 		try:
 			await self._stop.wait()
@@ -673,6 +714,8 @@ class Server:
 			except (OSError, NotImplementedError, ValueError):
 				pass
 			self._cancel_timer()
+			for name in list(self.bots):
+				self._reap_bot(name)
 			server.close()
 			for s in self.sessions.values():
 				if s.conn is not None:
