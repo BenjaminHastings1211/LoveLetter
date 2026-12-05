@@ -3,7 +3,7 @@ Love Letter server. One game room, one TCP connection per player (see protocol.p
 
 Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
 Console:  type commands in this terminal:  start | end | bot [name] | players | help | quit
-Host:     the first human to join; sends /start, /exit, /help as chat (never shown to other players)
+Host:     the first human to join; sends /start, /exit, /pace, /pack, /help as chat (never shown to other players)
 
 The server is authoritative: clients only ever send a requested action, the
 GameController validates it against the legal actions. Everything runs on one
@@ -20,7 +20,7 @@ import secrets
 import sys
 
 import protocol as proto
-from Deck import load_pack, DEFAULT_PACK
+from Deck import load_pack, list_packs, DEFAULT_PACK, PACK
 from GameController import (
 	GameController, GameError, HUMAN, AGENT, LOBBY, PLAYING, ROUND_OVER, GAME_OVER, MAX_PLAYERS,
 )
@@ -319,7 +319,7 @@ class Server:
 		command = text.split()[0].lower()
 		args = text.split()[1:]
 		handlers = {"/start": lambda: self.cmd_start(), "/exit": lambda: self.cmd_end(), "/help": lambda: self._cmd_help(),
-			"/pace": lambda: self._cmd_pace(args)}
+			"/pace": lambda: self._cmd_pace(args), "/pack": lambda: self._cmd_pack(args)}
 		handler = handlers.get(command)
 		if handler is None:
 			conn.reply(req_id, False, error="unknown command %s (try /help)" % command)
@@ -341,10 +341,35 @@ class Server:
 			s.push({"type": "pace", "pace": self.pace})
 		self._notice("Pace of play: %s" % self.pace)
 
+	# /pack lists the packs, /pack <name> switches to one. Only between rounds: the clients keep card art in
+	# flight and names in their log, a switch in the middle of a round would change faces under them.
+	def _cmd_pack(self, args):
+		packs = list_packs()
+		options = "available packs: %s (now: %s)" % (", ".join(packs), PACK["id"])
+		if not args:
+			self.sessions[self.host_pid].push({"type": "notice", "text": "usage: /pack <name>, " + options})
+			return
+		name = " ".join(args)
+		match = next((p for p in packs if p.lower() == name.lower()), None)   # only names found on disk, never a path
+		if match is None:
+			return "no pack called %r, %s" % (name, options)
+		if self.game.state == PLAYING:
+			return "can't change the card pack during a round, wait until it is over"
+		try:
+			load_pack(match)
+		except Exception as e:
+			log.exception("could not load pack %s", match)
+			return "could not load pack %s: %s" % (match, e)
+		message = {"type": "pack", "pack": proto.pack_to_dict()}
+		for s in self.sessions.values():
+			s.push(message)
+		self._notice("Card pack: %s" % match)
+
 	def _cmd_help(self):
 		host = self.sessions[self.host_pid]
 		for line in ("Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby",
-			"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace, "/help - show this list"):
+			"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace,
+			"/pack [name] - list the card packs, or switch to one between rounds (now: %s)" % PACK["id"], "/help - show this list"):
 			host.push({"type": "notice", "text": line})
 
 	def _cmd_play(self, conn, session, req_id, msg):

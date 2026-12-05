@@ -51,6 +51,11 @@ CARD_FRONTS = {}  # value -> front image, relative to the pack folder
 PACK = {"id": None, "back": None}
 
 
+def list_packs():
+	"""ids of the packs that can be loaded: folders under media/packs/ holding a pack.json"""
+	return sorted(p.parent.name for p in PACKS_DIR.glob("*/pack.json"))
+
+
 def load_pack(pack_id=DEFAULT_PACK):
 	path = PACKS_DIR / pack_id / "pack.json"
 	if not path.is_file():

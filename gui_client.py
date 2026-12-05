@@ -66,8 +66,8 @@ class GuiClient(Client):
 		self._chat_ids = set()
 
 	def _handle(self, msg):
-		if "pack" in msg:
-			set_pack(msg["pack"])
+		if "pack" in msg and msg.get("type") != "pack":
+			set_pack(msg["pack"])      # a "pack" message is applied in order with the rest, see change_pack
 		self._learn(msg)
 
 		if "reply_to" in msg:
@@ -88,6 +88,9 @@ class GuiClient(Client):
 
 		elif kind == "notice":
 			self.ui.post(self.ui.log, msg["text"], "head")
+
+		elif kind == "pack":
+			self.ui.post(self.ui.change_pack, msg["pack"])
 
 		elif kind == "state":
 			self.pid = msg["pid"]  # changes when the host ends the game
@@ -331,6 +334,13 @@ class App:
 		self.logbox.insert("end", text + "\n", base)
 		self.logbox.see("end")
 		self.logbox.configure(state="disabled")
+
+	def change_pack(self, pack):
+		# the host switched card pack between rounds: new names, new art
+		set_pack(pack)
+		self.img_src.clear()
+		self.img_cache.clear()
+		self.redraw()
 
 	def set_pace(self, pace):
 		self.animator.speed = PACE_SPEED.get(pace, 1.0)
