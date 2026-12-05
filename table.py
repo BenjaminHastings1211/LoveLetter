@@ -38,6 +38,7 @@ class Table:
 		self.aside_used = 0    # taken off the top of it since the round started
 		self.aside_incoming = 0  # cards flying to the pile right now, so each one lands on its own layer
 		self.in_lobby = False  # waiting for the game to start: seats and a full deck, no points yet
+		self.showdown = False  # the round is over and the cards are being turned over: protection no longer matters
 
 	def _copy_public(self, public, me):
 		self.me = me
@@ -88,6 +89,7 @@ class Table:
 	def begin_round(self, public, me, deck_total):
 		"""Empty table with a full deck, ready for the deal animation."""
 		self.in_lobby = False
+		self.showdown = False
 		self._copy_public(public, me)
 		self.turn = None
 		self.deck = deck_total

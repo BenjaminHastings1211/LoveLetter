@@ -349,7 +349,8 @@ class Scenes:
 		def build():
 			t = self.t
 			order = [p for p in t.order() if p in shown]
-			steps = [self.face_off(order, shown, [p for p in order if p not in winners], [p for p in order if p in winners], "seats", "pile", True),
+			steps = [Call(lambda: setattr(t, "showdown", True)),     # protection is over, its shields come off
+				self.face_off(order, shown, [p for p in order if p not in winners], [p for p in order if p in winners], "seats", "pile", True),
 				Wait(PAUSE), self.award_all(public=public)]
 
 			def finish():

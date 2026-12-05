@@ -689,7 +689,7 @@ class App:
 
 		# a protected player's mat wears a shield, above everything else on the table
 		for pid in L.ids:
-			if t.protected.get(pid) and t.alive.get(pid, True) and not t.in_lobby:
+			if t.protected.get(pid) and t.alive.get(pid, True) and not t.in_lobby and not t.showdown:
 				x0, y0, x1, y1 = L.mat(pid)
 				c.create_image((x0 + x1) / 2, (y0 + y1) / 2, image=self.shield_img(L.card_h * SHIELD_SIZE))
 
