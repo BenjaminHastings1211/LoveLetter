@@ -53,10 +53,12 @@ class GuiClient(Client):
 		self.ui = ui
 		self.hand = ()
 		self.loop = None
+		self._chat_ids = set()
 
 	def _handle(self, msg):
 		if "pack" in msg:
 			set_pack(msg["pack"])
+		self._learn(msg)
 
 		if "reply_to" in msg:
 			return self._handle_reply(msg)
@@ -66,12 +68,19 @@ class GuiClient(Client):
 			self.hand = proto.hand_from_list(msg["hand"])
 
 		if kind == "lobby":
-			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"])
+			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"], msg["host"], dict(self.colors))
+
+		elif kind == "chat":
+			self.ui.post(self.ui.log_chat, msg["name"], msg["color"], msg["text"])
+
+		elif kind == "notice":
+			self.ui.post(self.ui.log, msg["text"], "head")
 
 		elif kind == "state":
+			self.pid = msg["pid"]  # changes when the host ends the game
 			self._update(msg)
 			if msg["phase"] == "lobby":
-				self.ui.post(self.ui.show_lobby, list(msg["players"]), None)
+				self.ui.post(self.ui.show_lobby, list(msg["players"]), None, msg["host"], dict(self.colors))
 			else:
 				self.ui.post(self.ui.show_board, self.public, self.hand, self.pid)
 				self.ui.post(self.ui.log, "Synced with server (%s)" % msg["phase"])
@@ -98,8 +107,6 @@ class GuiClient(Client):
 			text = describe_round_result(proto.result_from_dict(msg["result"]), self.public.names)
 			self.ui.post(self.ui.show_board, self.public, self.hand, self.pid)
 			self.ui.post(self.ui.end_round, text, msg["game_over"])
-			if msg["game_over"]:
-				return False
 
 		elif kind == "timeout":
 			self.ui.post(self.ui.log, "You ran out of time, a move was played for you", "bad")
@@ -112,9 +119,18 @@ class GuiClient(Client):
 				return False
 			self.pid = msg["pid"]
 			self.token = msg["token"]
-			self.ui.post(self.ui.joined, msg["name"], self.token)
+			self.ui.post(self.ui.joined, msg["name"], self.token, msg.get("host"))
+		elif msg["reply_to"] in self._chat_ids:
+			self._chat_ids.discard(msg["reply_to"])
+			if not msg["ok"]:
+				self.ui.post(self.ui.log, "! %s" % msg["error"], "bad")
 		elif not msg["ok"]:
 			self.ui.post(self.ui.play_rejected, msg["error"])
+
+	def chat(self, text):
+		def send():
+			self._chat_ids.add(self._send({"cmd": "chat", "text": text}))
+		self.loop.call_soon_threadsafe(send)
 
 	def play(self, action):
 		# called from the Tk thread, the socket belongs to the asyncio thread
@@ -186,7 +202,10 @@ class App:
 		self.logbox.tag_configure("bad", foreground=BAD)
 		self.logbox.tag_configure("good", foreground=GOOD)
 		self.logbox.tag_configure("card", foreground=CARD_FG, font=("Helvetica", 12, "bold"))
-		self.logbox.pack(fill="both", expand=True, padx=12, pady=(2, 12))
+		self.logbox.pack(fill="both", expand=True, padx=12, pady=(2, 6))
+		self.chat_entry = tk.Entry(side, bg=PANEL, fg=FG, insertbackground=FG, bd=0, font=("Helvetica", 12))
+		self.chat_entry.pack(fill="x", padx=12, pady=(0, 12), ipady=5)
+		self.chat_entry.bind("<Return>", self.send_chat)
 
 		self.client = GuiClient(name, token, self)
 		threading.Thread(target=self.client.run_forever, args=(host, port), daemon=True).start()
@@ -219,31 +238,57 @@ class App:
 
 	# ------------------------------------------------------------ display
 
-	def log(self, text, tag=None):
+	def send_chat(self, event=None):
+		text = self.chat_entry.get().strip()
+		self.chat_entry.delete(0, "end")
+		if text:
+			self.client.chat(text)
+
+	def _color_tag(self, color):
+		tag = "color" + color
+		self.logbox.tag_configure(tag, foreground=color, font=("Helvetica", 12, "bold"))
+		return tag
+
+	def log(self, text, tag=None, prefix=None):
 		self.logbox.configure(state="normal")
 		base = (tag,) if tag else ()
-		# card names from the server's pack get their own colour and weight
-		names = sorted(CARD_NAMES.values(), key=len, reverse=True)
-		if names:
-			pattern = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(n) for n in names))
+		if prefix:      # (text, tags) shown before the line, used for chat names
+			self.logbox.insert("end", prefix[0], prefix[1])
+		# card names from the server's pack and player names get their own colour and weight
+		special = {n: "card" for n in CARD_NAMES.values()}
+		for name, color in self.client.colors.items():
+			if color:
+				special[name] = self._color_tag(color)
+		if special:
+			pattern = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(re.escape(n) for n in sorted(special, key=len, reverse=True)))
 			pos = 0
 			for m in pattern.finditer(text):
 				self.logbox.insert("end", text[pos:m.start()], base)
-				self.logbox.insert("end", m.group(), base + ("card",))
+				self.logbox.insert("end", m.group(), base + (special[m.group()],))
 				pos = m.end()
 			text = text[pos:]
 		self.logbox.insert("end", text + "\n", base)
 		self.logbox.see("end")
 		self.logbox.configure(state="disabled")
 
-	def joined(self, name, token):
+	def log_chat(self, name, color, text):
+		self.log(text, prefix=(name + ": ", (self._color_tag(color),) if color else ()))
+
+	def joined(self, name, token, host):
 		self.status.configure(text="Joined as %s" % name)
 		self.log("Joined as %s. To reclaim your seat after a disconnect: --token %s" % (name, token))
+		if host:
+			self.log("You are the host. Type /start to start the game, /end to go back to the lobby, /help for more.", "head")
 
-	def show_lobby(self, players, max_players):
+	def show_lobby(self, players, max_players, host=None, colors=None):
+		if self.table.names:   # coming back from a game the host ended: wipe the table
+			self.clear_turn()
+			self.table.__init__()
+			self.sprites.clear()
+			self.redraw()
 		count = "%d/%d" % (len(players), max_players) if max_players else str(len(players))
 		self.status.configure(text="Lobby (%s): %s" % (count, ", ".join(players)))
-		self.info.configure(text="Waiting for the host to start the game")
+		self.info.configure(text="Waiting for %s to start the game" % (host or "the host"))
 		self.log("Lobby: %s" % ", ".join(players))
 
 	def show_board(self, public, hand, pid):
@@ -339,7 +384,7 @@ class App:
 			if tags:
 				label += "\n" + ", ".join(tags)
 			px, py = L.plate_xy(pid)
-			txt = c.create_text(px, py, text=label, fill=FG if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
+			txt = c.create_text(px, py, text=label, fill=(t.colors.get(pid) or FG) if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
 			items.append(txt)
 			grow(*c.bbox(txt))
 
@@ -397,6 +442,7 @@ class App:
 			self.log(line, "good")
 		if game_over:
 			self.status.configure(text="Game over")
+			self.info.configure(text="Waiting for the host to /end back to the lobby")
 			self.log("Game over", "head")
 		else:
 			self.status.configure(text="Round over")

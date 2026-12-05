@@ -19,6 +19,7 @@ class Table:
 	def __init__(self):
 		self.me = None
 		self.names = {}
+		self.colors = {}       # pid -> "#rrggbb"
 		self.alive = {}
 		self.protected = {}
 		self.points = {}
@@ -33,6 +34,7 @@ class Table:
 	def _copy_public(self, public, me):
 		self.me = me
 		self.names = dict(public.names)
+		self.colors = dict(public.colors)
 		self.alive = dict(public.alive)
 		self.protected = dict(public.protected)
 		self.points = dict(public.points)

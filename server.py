@@ -2,7 +2,8 @@
 Love Letter server. One game room, one TCP connection per player (see protocol.py).
 
 Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
-Console:  type commands in this terminal:  start | bot [name] | players | help | quit
+Console:  type commands in this terminal:  start | end | bot [name] | players | help | quit
+Host:     the first human to join; sends /start, /end, /help as chat (never shown to other players)
 
 The server is authoritative: clients only ever send a requested action, the
 GameController validates it against the legal actions. Everything runs on one
@@ -14,6 +15,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import secrets
 import sys
 
@@ -34,6 +36,10 @@ JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
 MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
 MAX_NAME_LENGTH = 20
+MAX_CHAT_LENGTH = 200
+
+# one per player, handed out in this order, so the first players always look the same
+PALETTE = ["#ff6b6b", "#4dabf7", "#51cf66", "#fcc419", "#cc5de8", "#ff922b", "#22b8cf", "#f783ac"]
 
 PHASE = {LOBBY: "lobby", PLAYING: "playing", ROUND_OVER: "round_over", GAME_OVER: "game_over"}
 
@@ -67,9 +73,10 @@ class Connection:
 
 
 class Session:
-	def __init__(self, pid, name, token, is_bot=False):
+	def __init__(self, pid, name, token, is_bot=False, color=None):
 		self.pid = pid
 		self.name = name
+		self.color = color
 		self.token = token
 		self.is_bot = is_bot
 		self.conn = None  # None while disconnected (and always for bots)
@@ -85,10 +92,27 @@ def default_action(view):
 	return (safe or list(view.legal_actions))[0]
 
 
+# colours player names in the server log (terminals only)
+class ColorFormatter(logging.Formatter):
+	def __init__(self, fmt, colorize):
+		super().__init__(fmt)
+		self.colorize = colorize
+
+	def format(self, record):
+		return self.colorize(super().format(record))
+
+
+def ansi(text, color):
+	r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+	return "\x1b[38;2;%d;%d;%dm%s\x1b[0m" % (r, g, b, text)
+
+
 class Server:
 	def __init__(self, point_threshold=7, pack=None):
 		if pack is not None:
 			load_pack(pack)
+		self.point_threshold = point_threshold
+		self.host_pid = None  # first human in the room, may use /start and /end
 		self.game = GameController(point_threshold)
 		self.sessions = {}    # pid -> Session
 		self.by_token = {}    # token -> Session
@@ -96,6 +120,47 @@ class Server:
 		self._turn_serial = 0
 		self._stop = asyncio.Event()
 		self._stdin_buffer = b""
+
+	def colorize(self, text):
+		names = sorted((s.name for s in self.sessions.values() if s.color), key=len, reverse=True)
+		if not names:
+			return text
+		colors = self._colors()
+		pattern = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(re.escape(n) for n in names))
+		return pattern.sub(lambda m: ansi(m.group(), colors[m.group()]), text)
+
+	def _pick_color(self):
+		used = {s.color for s in self.sessions.values()}
+		free = [c for c in PALETTE if c not in used]
+		return free[0] if free else PALETTE[len(self.sessions) % len(PALETTE)]
+
+	def _colors(self):
+		return {s.name: s.color for s in self.sessions.values()}
+
+	def _host_name(self):
+		host = self.sessions.get(self.host_pid)
+		return host.name if host else None
+
+	# the host is always a connected human; called whenever that may have stopped being true
+	def _ensure_host(self):
+		host = self.sessions.get(self.host_pid)
+		if host is not None and host.conn is not None:
+			return
+		had_host = self.host_pid is not None
+		self.host_pid = None
+		for pid in self.game.players:
+			s = self.sessions.get(pid)
+			if s is not None and not s.is_bot and s.conn is not None:
+				self.host_pid = pid
+				break
+		if self.host_pid is not None and had_host:
+			name = self.sessions[self.host_pid].name
+			self._notice("%s is now the host" % name)
+			log.info("%s is now the host", name)
+
+	def _notice(self, text):
+		for s in self.sessions.values():
+			s.push({"type": "notice", "text": text})
 
 	# ------------------------------------------------------------ connections
 
@@ -145,6 +210,8 @@ class Server:
 
 		if cmd == "play":
 			self._cmd_play(conn, session, req_id, msg)
+		elif cmd == "chat":
+			self._cmd_chat(conn, session, req_id, msg)
 		elif cmd == "sync":
 			conn.reply(req_id)
 			self._send_state(session)
@@ -166,8 +233,12 @@ class Server:
 			self.game.remove_player(session.pid)
 			del self.sessions[session.pid]
 			del self.by_token[session.token]
+			self._ensure_host()
 			self._broadcast_lobby()
-		elif self.game.state == PLAYING and self.game.current_pid == session.pid:
+			return
+
+		self._ensure_host()
+		if self.game.state == PLAYING and self.game.current_pid == session.pid:
 			self._start_turn_io()  # re-arms the timer with the short disconnected timeout
 
 	# ------------------------------------------------------------ commands
@@ -186,7 +257,10 @@ class Server:
 			if session.conn is not None:
 				session.conn.close()
 			session.conn = conn
-			conn.reply(req_id, pid=session.pid, token=session.token, name=session.name, rejoined=True, pack=proto.pack_to_dict())
+			if self.host_pid is None:
+				self.host_pid = session.pid
+			conn.reply(req_id, pid=session.pid, token=session.token, name=session.name, color=session.color,
+				host=self.host_pid == session.pid, rejoined=True, pack=proto.pack_to_dict())
 			log.info("%s reconnected", session.name)
 			self._send_state(session)
 			return session
@@ -203,15 +277,58 @@ class Server:
 			conn.reply(req_id, False, error=str(e))
 			return None
 
-		session = Session(player.id, name, secrets.token_hex(16))
+		session = Session(player.id, name, secrets.token_hex(16), color=self._pick_color())
 		session.conn = conn
 		self.sessions[player.id] = session
 		self.by_token[session.token] = session
+		self.game.public_state.colors[player.id] = session.color
+		if self.host_pid is None:
+			self.host_pid = session.pid
 
-		conn.reply(req_id, pid=session.pid, token=session.token, name=name, rejoined=False, pack=proto.pack_to_dict())
-		log.info("%s joined", name)
+		conn.reply(req_id, pid=session.pid, token=session.token, name=name, color=session.color,
+			host=self.host_pid == session.pid, rejoined=False, pack=proto.pack_to_dict())
+		log.info("%s joined%s", name, " as host" if self.host_pid == session.pid else "")
 		self._broadcast_lobby()
 		return session
+
+	def _cmd_chat(self, conn, session, req_id, msg):
+		text = msg.get("text")
+		if not isinstance(text, str) or not text.strip():
+			conn.reply(req_id, False, error="empty message")
+			return
+		text = text.strip()
+		if len(text) > MAX_CHAT_LENGTH or not text.isprintable():
+			conn.reply(req_id, False, error="message must be at most %d printable characters" % MAX_CHAT_LENGTH)
+			return
+
+		if text.startswith("/"):
+			self._host_command(conn, session, req_id, text)
+			return
+
+		conn.reply(req_id)
+		log.info("%s: %s", session.name, text)
+		for s in self.sessions.values():
+			s.push({"type": "chat", "pid": session.pid, "name": session.name, "color": session.color, "text": text})
+
+	# "/command" typed into chat: only ever goes to the server, other players never see it
+	def _host_command(self, conn, session, req_id, text):
+		command = text.split()[0].lower()
+		handlers = {"/start": self.cmd_start, "/end": self.cmd_end, "/help": self._cmd_help}
+		handler = handlers.get(command)
+		if handler is None:
+			conn.reply(req_id, False, error="unknown command %s (try /help)" % command)
+		elif session.pid != self.host_pid:
+			conn.reply(req_id, False, error="only the host can use %s" % command)
+		else:
+			error = handler()
+			if error:
+				conn.reply(req_id, False, error=error)
+			else:
+				conn.reply(req_id)
+				log.info("host %s used %s", session.name, command)
+
+	def _cmd_help(self):
+		self.sessions[self.host_pid].push({"type": "notice", "text": "host commands: /start (start the game or next round), /end (back to the lobby)"})
 
 	def _cmd_play(self, conn, session, req_id, msg):
 		try:
@@ -235,7 +352,7 @@ class Server:
 	def _broadcast_lobby(self):
 		players = [self.game.players_map[pid].name for pid in self.game.players]
 		for s in self.sessions.values():
-			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS})
+			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS, "colors": self._colors(), "host": self._host_name()})
 
 	def _send_state(self, session):
 		game = self.game
@@ -245,6 +362,8 @@ class Server:
 			"phase": PHASE[game.state],
 			"pid": session.pid,
 			"players": [game.players_map[pid].name for pid in game.players],
+			"colors": self._colors(),
+			"host": self._host_name(),
 		}
 		if game.state != LOBBY:
 			msg["public"] = proto.public_to_dict(game.public_state)
@@ -310,7 +429,7 @@ class Server:
 		for line in describe_round_result(game.round_result, game.public_state.names).splitlines():
 			log.info("%s", line)
 		if game.state == GAME_OVER:
-			print("Game over. Restart the server to play again.")
+			print("Game over. Type 'end' to go back to the lobby.")
 		else:
 			print("Round over. Type 'start' for the next round.")
 
@@ -367,16 +486,15 @@ class Server:
 
 	# ------------------------------------------------------------ server console
 
+	# start / end return an error message, or None on success
 	def cmd_start(self):
 		game = self.game
 		if game.state == GAME_OVER:
-			print("Game is over. Restart the server to play again.")
-			return
+			return "Game is over. /end goes back to the lobby."
 		try:
 			game.start_round()
 		except GameError as e:
-			print(e)
-			return
+			return str(e)
 
 		public = proto.public_to_dict(game.public_state)
 		for s in self.sessions.values():
@@ -385,6 +503,34 @@ class Server:
 		self._log_turn()
 		self._start_turn_io()
 
+	# back to the lobby, keeping everyone still connected (and the bots) so more players can join
+	def cmd_end(self):
+		if self.game.state == LOBBY:
+			return "Already in the lobby"
+		self._cancel_timer()
+		self._turn_serial += 1
+
+		old = [self.sessions[pid] for pid in self.game.players]
+		keep = [s for s in old if s.is_bot or s.conn is not None]
+		for s in old:
+			if s not in keep and s.token is not None:
+				del self.by_token[s.token]
+
+		self.game = GameController(self.point_threshold)
+		self.sessions = {}
+		for s in keep:
+			player = self.game.add_player(s.name, AGENT if s.is_bot else HUMAN)
+			s.pid = player.id  # pids are not reused, so clients learn the new one from the "state" below
+			self.sessions[s.pid] = s
+			self.game.public_state.colors[s.pid] = s.color
+
+		self._ensure_host()
+		log.info("Game ended, back in the lobby with %s", ", ".join(s.name for s in keep) or "nobody")
+		for s in keep:
+			self._send_state(s)
+		self._notice("The host ended the game, back in the lobby")
+		self._broadcast_lobby()
+
 	def cmd_bot(self, name=None):
 		name = name or "Bot%d" % (len(self.sessions) + 1)
 		try:
@@ -392,7 +538,8 @@ class Server:
 		except GameError as e:
 			print(e)
 			return
-		self.sessions[player.id] = Session(player.id, name, None, is_bot=True)
+		self.sessions[player.id] = Session(player.id, name, None, is_bot=True, color=self._pick_color())
+		self.game.public_state.colors[player.id] = self.sessions[player.id].color
 		print("Added bot %s" % name)
 		self._broadcast_lobby()
 
@@ -424,7 +571,13 @@ class Server:
 		cmd, args = parts[0].lower(), parts[1:]
 
 		if cmd == "start":
-			self.cmd_start()
+			error = self.cmd_start()
+			if error:
+				print(error)
+		elif cmd == "end":
+			error = self.cmd_end()
+			if error:
+				print(error)
 		elif cmd == "bot":
 			self.cmd_bot(args[0] if args else None)
 		elif cmd == "players":
@@ -432,7 +585,7 @@ class Server:
 		elif cmd in ("quit", "exit", "stop"):
 			self._stop.set()
 		else:
-			print("commands: start | bot [name] | players | quit")
+			print("commands: start | end | bot [name] | players | quit")
 
 	# ------------------------------------------------------------ lifecycle
 
@@ -445,7 +598,7 @@ class Server:
 			log.warning("console input not available")
 
 		print("Listening on %s:%d" % (host, port))
-		print("commands: start | bot [name] | players | quit")
+		print("commands: start | end | bot [name] | players | quit")
 
 		try:
 			await self._stop.wait()
@@ -472,6 +625,9 @@ if __name__ == '__main__':
 
 	logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 	try:
-		asyncio.run(Server(args.points, args.pack).run(args.host, args.port))
+		server = Server(args.points, args.pack)
+		if sys.stderr.isatty():
+			logging.getLogger().handlers[0].setFormatter(ColorFormatter("%(asctime)s %(levelname)s %(message)s", server.colorize))
+		asyncio.run(server.run(args.host, args.port))
 	except KeyboardInterrupt:
 		pass

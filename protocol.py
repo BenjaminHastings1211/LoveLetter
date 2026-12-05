@@ -6,16 +6,19 @@ client -> server (every command may carry an "id" which is echoed back in the re
 	{"id":2, "cmd":"play", "card_index":0, "target":1, "guess":3}
 	{"id":3, "cmd":"sync"}                               # ask for a full state resync
 	{"id":4, "cmd":"ping"}
+	{"id":5, "cmd":"chat", "text":"hi"}                  # "/start", "/end", "/help" are host commands, only the server sees them
 
 server -> client:
 	{"reply_to":1, "ok":true, ...}                       # answer to a command
 	{"reply_to":2, "ok":false, "error":"..."}
-	{"type":"lobby", "players":[...], "seq":n}           # pushed messages carry a per-connection "seq"
+	{"type":"lobby", "players":[...], "colors":{name:"#rrggbb"}, "host":name, "seq":n}           # pushed messages carry a per-connection "seq"
 	{"type":"state", "pack":{...}, "phase":..., "public":..., "hand":[...]}   # full sync (join / reconnect / sync)
 	{"type":"round_start", "public":..., "hand":[...]}
 	{"type":"turn", "hand":[...], "public":..., "legal_actions":[...], "timeout":s}
 	{"type":"event", "event":{...redacted...}, "public":..., "hand":[...]}
 	{"type":"round_over", "result":{...}, "public":..., "game_over":bool}
+	{"type":"chat", "pid":n, "name":s, "color":"#rrggbb", "text":s}
+	{"type":"notice", "text":s}                          # server message (host changed, game ended, ...)
 	{"type":"timeout"}                                   # you ran out of time, a move was played for you
 
 Hands are lists of {value, name} cards; the server also sends the card_names table. Every message is built per recipient, so nothing
@@ -103,6 +106,7 @@ def public_to_dict(ps):
 		players.append({
 			"pid": pid,
 			"name": ps.names[pid],
+			"color": ps.colors.get(pid),
 			"alive": ps.alive[pid],
 			"protected": ps.protected[pid],
 			"points": ps.points[pid],
@@ -127,6 +131,7 @@ def public_from_dict(d):
 	for p in d["players"]:
 		pid = p["pid"]
 		ps.names[pid] = p["name"]
+		ps.colors[pid] = p.get("color")
 		ps.alive[pid] = p["alive"]
 		ps.protected[pid] = p["protected"]
 		ps.points[pid] = p["points"]

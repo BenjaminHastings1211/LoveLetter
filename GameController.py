@@ -85,6 +85,7 @@ class PublicGameState:
 		self.protected = {}      # pid -> bool
 		self.points = {}         # pid -> int
 		self.names = {}
+		self.colors = {}         # pid -> "#rrggbb", set by the server, survives rounds
 
 		self.discards_by_player = {}  # pid -> [card_type,...]
 		self.discard_pile = []        # [card_type,...]
