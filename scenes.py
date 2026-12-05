@@ -92,6 +92,10 @@ class Scenes:
 			return Par(self.fly(key_from, value, src, dst, L.hand_h(pid), L.disc_h, lambda: t.discards[pid].append(value)), slide)
 		return Lazy(build)
 
+	def _empty_hand(self, pid):
+		self.t.hands[pid] = []
+		self.t.shift[pid].dx = 0.0
+
 	def draw(self, pid, face=None, source=None):
 		"""A card flies from the deck (or the top of the set-aside pile, if the deck is dry) into pid's hand.
 		face is the value the viewer sees when pid is the viewer."""
@@ -253,6 +257,10 @@ class Scenes:
 			steps += [Wait(PAUSE), self.peek(ev.target_pid, ev)]
 		if ev.card_value == 3 and ev.target_pid is not None:
 			steps += [Wait(PAUSE), self.compare(ev.pid, ev.target_pid, ev)]    # also puts the loser on their pile
+		elif ev.card_value == 8:
+			# playing the Joker: the server reports the Joker itself as the discard, it is already on the pile.
+			# Whatever else the player held is thrown away unseen, drop it from the hand now (not a second discard).
+			steps.append(Call(lambda: self._empty_hand(ev.pid)))
 		elif ev.discard_by is not None and ev.discard is not None:
 			steps += [Wait(PAUSE), self.to_discard(ev.discard_by, ev.discard)]
 			if ev.card_value == 5 and ev.eliminated is None and ev.target_pid is not None:
