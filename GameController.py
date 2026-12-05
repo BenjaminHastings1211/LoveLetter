@@ -85,6 +85,7 @@ class PublicGameState:
 		self.cards_remaining = 0
 		self.turn_player_id = None
 		self.players_remaining = 0
+		self.points_to_win = None  # the score that wins the game, set by the controller
 
 		self.alive = {}          # pid -> bool
 		self.protected = {}      # pid -> bool
@@ -162,6 +163,7 @@ class GameController:
 		self.current_pid = None
 		self.state = LOBBY
 		self.public_state = PublicGameState()
+		self.public_state.points_to_win = point_threshold
 		self.round_result = None
 		self.game_winner = None
 

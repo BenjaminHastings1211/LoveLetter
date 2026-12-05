@@ -107,7 +107,7 @@ class Client:
 		kind = msg.get("type")
 
 		if kind == "lobby":
-			print(self._paint("Lobby (%d/%d): %s   host: %s" % (len(msg["players"]), msg["max_players"], ", ".join(msg["players"]), msg["host"])))
+			print(self._paint("Lobby (%d/%d): %s   host: %s   first to %s" % (len(msg["players"]), msg["max_players"], ", ".join(msg["players"]), msg["host"], msg.get("points_to_win", "?"))))
 
 		elif kind == "chat":
 			print("%s: %s" % (self._color(msg["name"]), msg["text"]))

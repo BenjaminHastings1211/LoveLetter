@@ -3,7 +3,7 @@ Love Letter server. One game room, one TCP connection per player (see protocol.p
 
 Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
 Console:  type commands in this terminal:  start | end | bot [name] | players | help | quit
-Host:     the first human to join; sends /start, /exit, /pace, /pack, /help as chat (never shown to other players)
+Host:     the first human to join; sends /start, /exit, /pace, /pack, /points, /help as chat (never shown to other players)
 
 The server is authoritative: clients only ever send a requested action, the
 GameController validates it against the legal actions. Everything runs on one
@@ -35,7 +35,7 @@ BOT_DELAY = 1.0                # pause before a bot moves so humans can follow a
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
 MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
-MAX_NAME_LENGTH = 20
+MAX_NAME_LENGTH = 50
 MAX_CHAT_LENGTH = 200
 
 # one per player, handed out in this order, so the first players always look the same
@@ -107,6 +107,7 @@ def ansi(text, color):
 	return "\x1b[38;2;%d;%d;%dm%s\x1b[0m" % (r, g, b, text)
 
 
+MIN_POINTS, MAX_POINTS = 4, 20   # what the host may set the winning score to with /points
 PACES = ("fast", "normal", "slow")   # how quickly the clients play their animations, the host picks with /pace
 
 
@@ -319,7 +320,8 @@ class Server:
 		command = text.split()[0].lower()
 		args = text.split()[1:]
 		handlers = {"/start": lambda: self.cmd_start(), "/exit": lambda: self.cmd_end(), "/help": lambda: self._cmd_help(),
-			"/pace": lambda: self._cmd_pace(args), "/pack": lambda: self._cmd_pack(args)}
+			"/pace": lambda: self._cmd_pace(args), "/pack": lambda: self._cmd_pack(args),
+			"/points": lambda: self._cmd_points(args)}
 		handler = handlers.get(command)
 		if handler is None:
 			conn.reply(req_id, False, error="unknown command %s (try /help)" % command)
@@ -365,11 +367,30 @@ class Server:
 			s.push(message)
 		self._notice("Card pack: %s" % match)
 
+	# /points <n>: the score that wins the game. Only in the lobby, a game in progress (also between rounds)
+	# has scores that were played towards the old target.
+	def _cmd_points(self, args):
+		usage = "usage: /points <%d-%d> (now: %d)" % (MIN_POINTS, MAX_POINTS, self.point_threshold)
+		if len(args) != 1:
+			return usage
+		try:
+			n = int(args[0])
+		except ValueError:
+			return usage
+		if not MIN_POINTS <= n <= MAX_POINTS:
+			return "points to win must be between %d and %d (now: %d)" % (MIN_POINTS, MAX_POINTS, self.point_threshold)
+		if self.game.state != LOBBY:
+			return "can't change the points to win during a game, /exit goes back to the lobby first"
+		self.point_threshold = self.game.point_threshold = self.game.public_state.points_to_win = n
+		self._notice("Points to win: %d" % n)
+		self._broadcast_lobby()      # the lobby screen shows it
+
 	def _cmd_help(self):
 		host = self.sessions[self.host_pid]
 		for line in ("Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby",
 			"/pace fast|normal|slow - how fast everyone's animations play (now: %s)" % self.pace,
-			"/pack [name] - list the card packs, or switch to one between rounds (now: %s)" % PACK["id"], "/help - show this list"):
+			"/pack [name] - list the card packs, or switch to one between rounds (now: %s)" % PACK["id"], "/points <n> - points needed to win, %d-%d, in the lobby only (now: %d)" % (MIN_POINTS, MAX_POINTS, self.point_threshold),
+			"/help - show this list"):
 			host.push({"type": "notice", "text": line})
 
 	def _cmd_play(self, conn, session, req_id, msg):
@@ -394,7 +415,8 @@ class Server:
 	def _broadcast_lobby(self):
 		players = [self.game.players_map[pid].name for pid in self.game.players]
 		for s in self.sessions.values():
-			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS, "colors": self._colors(), "host": self._host_name()})
+			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS, "colors": self._colors(), "host": self._host_name(),
+				"points_to_win": self.point_threshold})
 
 	def _send_state(self, session):
 		game = self.game
@@ -407,6 +429,7 @@ class Server:
 			"colors": self._colors(),
 			"host": self._host_name(),
 			"pace": self.pace,
+			"points_to_win": self.point_threshold,
 		}
 		if game.state != LOBBY:
 			msg["public"] = proto.public_to_dict(game.public_state)

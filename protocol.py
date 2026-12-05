@@ -11,7 +11,7 @@ client -> server (every command may carry an "id" which is echoed back in the re
 server -> client:
 	{"reply_to":1, "ok":true, ...}                       # answer to a command
 	{"reply_to":2, "ok":false, "error":"..."}
-	{"type":"lobby", "players":[...], "colors":{name:"#rrggbb"}, "host":name, "seq":n}           # pushed messages carry a per-connection "seq"
+	{"type":"lobby", "players":[...], "colors":{name:"#rrggbb"}, "host":name, "points_to_win":n, "seq":n}           # pushed messages carry a per-connection "seq"
 	{"type":"state", "pack":{...}, "phase":..., "public":..., "hand":[...]}   # full sync (join / reconnect / sync)
 	{"type":"round_start", "public":..., "hand":[...]}
 	{"type":"turn", "hand":[...], "public":..., "legal_actions":[...], "timeout":s}
@@ -119,6 +119,7 @@ def public_to_dict(ps):
 		"cards_remaining": ps.cards_remaining,
 		"turn_player_id": ps.turn_player_id,
 		"players_remaining": ps.players_remaining,
+		"points_to_win": ps.points_to_win,
 		"players": players,
 		"discard_pile": list(ps.discard_pile),
 	}
@@ -129,6 +130,7 @@ def public_from_dict(d):
 	ps.cards_remaining = d["cards_remaining"]
 	ps.turn_player_id = d["turn_player_id"]
 	ps.players_remaining = d["players_remaining"]
+	ps.points_to_win = d.get("points_to_win")
 	ps.discard_pile = list(d["discard_pile"])
 	for p in d["players"]:
 		pid = p["pid"]

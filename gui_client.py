@@ -80,7 +80,7 @@ class GuiClient(Client):
 			self.ui.post_now(self.ui.set_pace, msg["pace"])
 
 		if kind == "lobby":
-			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"], msg["host"], dict(self.colors))
+			self.ui.post(self.ui.show_lobby, list(msg["players"]), msg["max_players"], msg["host"], dict(self.colors), msg.get("points_to_win"))
 
 		elif kind == "chat":
 			self.ui.post(self.ui.log_chat, msg["name"], msg["color"], msg["text"])
@@ -96,7 +96,7 @@ class GuiClient(Client):
 			self.pid = msg["pid"]  # changes when the host ends the game
 			self._update(msg)
 			if msg["phase"] == "lobby":
-				self.ui.post(self.ui.show_lobby, list(msg["players"]), None, msg["host"], dict(self.colors))
+				self.ui.post(self.ui.show_lobby, list(msg["players"]), None, msg["host"], dict(self.colors), msg.get("points_to_win"))
 			else:
 				self.ui.post(self.ui.show_board, self.public, self.hand, self.pid)
 				self.ui.post(self.ui.log, "Synced with server (%s)" % msg["phase"])
@@ -364,20 +364,20 @@ class App:
 		if host:
 			self.log("You are the host. Type /start to start the game, /exit to go back to the lobby, /pace to speed up or slow down animations, /help for more.", "head")
 
-	def show_lobby(self, players, max_players, host=None, colors=None):
+	def show_lobby(self, players, max_players, host=None, colors=None, points_to_win=None):
 		if self.table.names and not self.table.in_lobby:   # coming back from a game the host ended
 			self.clear_turn()
 		# the table is up already: a seat for everyone who has joined and the deck where it will be dealt from,
 		# so when the game starts the deal just plays on this table
 		self.preview = None
 		me = getattr(self, "my_name", None) or self.client.name
-		self.table.lobby(players, me if me in players else None, sum(CARD_DISTRIBUTION), colors or self.client.colors)
+		self.table.lobby(players, me if me in players else None, sum(CARD_DISTRIBUTION), colors or self.client.colors, points_to_win)
 		self.sprites.clear()
 		self.redraw()
 		count = "%d/%d" % (len(players), max_players) if max_players else str(len(players))
 		self.status.configure(text="Lobby (%s): %s" % (count, ", ".join(players)))
 		self.info.configure(text="Waiting for %s to start the game" % (host or "the host"))
-		self.log("Lobby: %s" % ", ".join(players))
+		self.log("Lobby: %s%s" % (", ".join(players), "  (first to %d)" % points_to_win if points_to_win else ""))
 
 	def show_board(self, public, hand, pid):
 		# snap the table to the real state
@@ -460,6 +460,15 @@ class App:
 		x0, y0, x1, y1 = L.board_box()
 		bubbles._round_rect(c, x0 + 2, y0 + 3, x1 + 2, y1 + 3, 12, fill="#06150d", outline="")
 		bubbles._round_rect(c, x0, y0, x1, y1, 12, fill="#0d2f20", outline="#2f8a60")
+		if t.points_to_win:      # "First to N" above the scoreboard: the number bold in the same yellow as the "+1"
+			ty = y0 - 16
+			lab = c.create_text(0, ty, text="First to ", anchor="w", fill=MUTED, font=("Helvetica", 12))
+			num = c.create_text(0, ty, text=str(t.points_to_win), anchor="w", fill=ACCENT, font=("Helvetica", 14, "bold"))
+			lab_w = c.bbox(lab)[2] - c.bbox(lab)[0]
+			total = lab_w + c.bbox(num)[2] - c.bbox(num)[0]
+			left = (x0 + x1) / 2 - total / 2
+			c.coords(lab, left, ty)
+			c.coords(num, left + lab_w, ty)
 		c.create_text((x0 + x1) / 2, y0 + 16, text="Scores", fill=MUTED, font=("Helvetica", 11, "bold"))
 		for pid in L.ids:
 			y = L.board_row_y(pid)

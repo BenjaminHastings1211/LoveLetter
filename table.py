@@ -30,6 +30,7 @@ class Table:
 		self.flash = {}        # pid -> Num, 1 when that player's score has just gone up, fades to 0
 		self.turn = None
 		self.deck = 0
+		self.points_to_win = None   # shown above the scoreboard
 		self.hands = {}        # pid -> [card value or "back"]
 		self.discards = {}     # pid -> [card value]
 		self.shift = {}        # pid -> Shift
@@ -48,13 +49,15 @@ class Table:
 		self.flash = {p: Num() for p in public.names}
 		self.turn = public.turn_player_id
 		self.deck = public.cards_remaining
+		self.points_to_win = public.points_to_win
 		self.shift = {p: Shift() for p in self.names}
 
-	def lobby(self, players, me, deck_total, colors=None):
+	def lobby(self, players, me, deck_total, colors=None, points_to_win=None):
 		"""The table before the game starts: a seat per player in join order, the full deck in place.
 		The lobby only knows names, so those stand in for player ids until the round starts."""
 		self.__init__()
 		self.in_lobby = True
+		self.points_to_win = points_to_win
 		self.me = me
 		self.names = {n: n for n in players}
 		self.colors = {n: (colors or {}).get(n) for n in players}      # the lobby message gives colours by name
