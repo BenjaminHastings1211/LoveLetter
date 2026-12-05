@@ -200,8 +200,9 @@ class App:
 		self.canvas.pack(side="left", fill="both", expand=True)
 		self.canvas.bind("<Configure>", lambda e: self.redraw())
 		self.canvas.bind("<Motion>", self._hover_move)
-		self.canvas.bind("<Leave>", lambda e: self._set_hover(None))
-		self.hover = None          # seat key the pointer is over, that mat is drawn a little lighter
+		self.canvas.bind("<Leave>", lambda e: (setattr(self, "_pointer", None), self._set_hover(None)))
+		self.hover = None          # the pickable seat the pointer is over while choosing a target, drawn a little lighter
+		self._pointer = None
 
 		wrap = SIDEBAR_W - 24
 		self.status = tk.Label(side, text="Connecting...", bg=BG, fg=ACCENT, font=("Helvetica", 15, "bold"), anchor="w", justify="left", wraplength=wrap)
@@ -401,16 +402,24 @@ class App:
 			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
 		return self.img_cache[k]
 
+	# A mat only lights up while a target is being picked, and only the ones that can be picked.
 	def _hover_move(self, e):
-		if not self.table.names:
-			return self._set_hover(None)
-		L = self.layout()
-		pad = 10      # the mats are drawn this much bigger than their box
-		for pid in L.ids:
-			x0, y0, x1, y1 = L.mat(pid)
-			if x0 - pad <= e.x <= x1 + pad and y0 - pad <= e.y <= y1 + pad:
-				return self._set_hover(pid)
-		self._set_hover(None)
+		self._pointer = (e.x, e.y)
+		self._refresh_hover()
+
+	def _refresh_hover(self):
+		pid = None
+		if self.target_choices and self._pointer and self.table.names:
+			L = self.layout()
+			pad = 10      # the mats are drawn this much bigger than their box
+			for p in self.target_choices:
+				if p not in L.seat:
+					continue
+				x0, y0, x1, y1 = L.mat(p)
+				if x0 - pad <= self._pointer[0] <= x1 + pad and y0 - pad <= self._pointer[1] <= y1 + pad:
+					pid = p
+					break
+		self._set_hover(pid)
 
 	def _set_hover(self, pid):
 		if pid != self.hover:
@@ -495,7 +504,7 @@ class App:
 				outline, width = GOOD, 4
 			pad = 10
 			mx0, my0, mx1, my1 = L.mat(pid)
-			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=(SEAT_HOVER if pid == self.hover else SEAT) if alive else SEAT_OUT, outline=outline, width=width)
+			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=(SEAT_HOVER if (target_cb and pid == self.hover) else SEAT) if alive else SEAT_OUT, outline=outline, width=width)
 			c.tag_lower(bg)
 			if target_cb:
 				for it in items + [bg]:
@@ -572,6 +581,7 @@ class App:
 		self.turn_deadline = None
 		self.selectable = None
 		self.target_choices = None
+		self.hover = None
 		self.prompt.configure(text="")
 		self._clear_choices()
 		self.redraw()
@@ -618,12 +628,14 @@ class App:
 			return self._submit(self.pending[0])
 		card = card_name(self.view.hand[index].value)
 		self.target_choices = {t: (lambda t=t: self._choose_target(t)) for t in targets}
+		self._refresh_hover()
 		self.redraw()
 		self._ask("Click a player to target with %s" % card, [])
 
 	def _choose_target(self, target):
 		self.pending = [a for a in self.pending if a.target == target]
 		self.target_choices = None
+		self._refresh_hover()
 		self.redraw()
 		guesses = sorted({a.guess for a in self.pending if a.guess is not None})
 		if not guesses:

@@ -173,7 +173,7 @@ class Layout:
 		x, y = self.disc_center(pid)
 		return x + (idx - (self.DISC_SLOTS - 1) / 2) * self.disc_step(), y
 
-	STACK_STEP = 1.5        # px each card in a stack sits up and left of the one under it
+	STACK_STEP = 1.0        # px each card in a stack sits up and left of the one under it
 
 	def stack_top(self, base, count):
 		"""Where the top card of a stack of `count` cards is, for a stack whose bottom card is at `base`."""
