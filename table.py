@@ -52,13 +52,14 @@ class Table:
 		self.deck = public.cards_remaining
 		self.shift = {p: Shift() for p in self.names}
 
-	def lobby(self, players, me, deck_total):
+	def lobby(self, players, me, deck_total, colors=None):
 		"""The table before the game starts: a seat per player in join order, the full deck in place.
 		The lobby only knows names, so those stand in for player ids until the round starts."""
 		self.__init__()
 		self.in_lobby = True
 		self.me = me
 		self.names = {n: n for n in players}
+		self.colors = {n: (colors or {}).get(n) for n in players}      # the lobby message gives colours by name
 		self.alive = {n: True for n in players}
 		self.protected = {n: False for n in players}
 		self.points = {n: 0 for n in players}

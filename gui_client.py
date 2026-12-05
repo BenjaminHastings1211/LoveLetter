@@ -180,7 +180,8 @@ class App:
 		self.fast = queue.Queue()  # things shown at once, not held back by animations (chat bubbles)
 		self.bubbles = {}          # seat key -> {"lines", "t0", "dur"}, one per player, the newest message wins
 		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=12)
-		self.selected_card = None  # the hand index chosen so far this turn (shown lifted, click it again to take it back)
+		self.pending_card = None   # the card lifted but not played yet: click it again to play it, or click the other card
+		self.selected_card = None  # the card that has been played (confirmed), while its target / guess is still being picked
 		self.history = []          # snapshots of the choices before each step, so a step can be taken back
 		self._asked = ("", [])
 		self.selectable = None     # hand indexes that can be clicked right now
@@ -228,6 +229,12 @@ class App:
 		self.logbox.tag_configure("bad", foreground=BAD)
 		self.logbox.tag_configure("good", foreground=GOOD)
 		self.logbox.tag_configure("card", foreground=CARD_FG, font=("Helvetica", 12, "bold"))
+		# the log can be scrolled but not selected: swallow the clicks and drags that would start a selection
+		# (the mouse wheel and trackpad scrolling are other events and still work)
+		self.logbox.configure(cursor="arrow", takefocus=0, selectbackground=PANEL, inactiveselectbackground=PANEL, selectforeground=FG)
+		for ev in ("<Button-1>", "<B1-Motion>", "<Double-Button-1>", "<Triple-Button-1>", "<Shift-Button-1>",
+				"<Control-a>", "<Command-a>", "<<SelectAll>>", "<<Copy>>"):
+			self.logbox.bind(ev, lambda e: "break")
 		self.logbox.pack(fill="both", expand=True, padx=12, pady=(2, 6))
 		self.chat_entry = tk.Entry(side, bg=PANEL, fg=FG, insertbackground=FG, bd=0, font=("Helvetica", 12))
 		self.chat_entry.pack(fill="x", padx=12, pady=(0, 12), ipady=5)
@@ -348,7 +355,7 @@ class App:
 		# the table is up already: a seat for everyone who has joined and the deck where it will be dealt from,
 		# so when the game starts the deal just plays on this table
 		me = getattr(self, "my_name", None) or self.client.name
-		self.table.lobby(players, me if me in players else None, sum(CARD_DISTRIBUTION))
+		self.table.lobby(players, me if me in players else None, sum(CARD_DISTRIBUTION), colors or self.client.colors)
 		self.sprites.clear()
 		self.redraw()
 		count = "%d/%d" % (len(players), max_players) if max_players else str(len(players))
@@ -490,10 +497,12 @@ class App:
 			for j, key in enumerate(hand):
 				x, y = L.hand_xy(pid, j, len(hand))
 				x += dx
-				lift = 12 if (pid == me and ((self.selectable and j in self.selectable) or j == self.selected_card)) else 0
+				playable = pid == me and bool(self.selectable) and j in self.selectable
+				raised = pid == me and j in (self.pending_card, self.selected_card)
+				lift = 22 if raised else 0
 				img = c.create_image(x, y - lift, image=self.card_img(key, h))
 				items.append(img)
-				if lift:
+				if playable or raised:
 					c.create_rectangle(x - w / 2 - 2, y - lift - h / 2 - 2, x + w / 2 + 2, y - lift + h / 2 + 2, outline=ACCENT, width=3)
 					c.tag_bind(img, "<Button-1>", lambda e, j=j: self._card_click(j))
 					c.tag_bind(img, "<Enter>", lambda e: c.configure(cursor="hand2"))
@@ -609,16 +618,18 @@ class App:
 		self.turn_deadline = (received if received is not None else time.monotonic()) + timeout
 		self.selectable = {a.card_index for a in self.pending}
 		self.target_choices = None
+		self.pending_card = None
 		self.selected_card = None
 		self.history = []
 		self.redraw()
-		self._ask("Click a card to play", [])
+		self._ask(self._pick_prompt(), [])
 
 	def clear_turn(self):
 		self.view = None
 		self.pending = None
 		self.turn_deadline = None
 		self.selectable = None
+		self.pending_card = None
 		self.selected_card = None
 		self.history = []
 		self.target_choices = None
@@ -658,28 +669,48 @@ class App:
 			b.grid(row=i // 3, column=i % 3, padx=3, pady=3)
 
 	# Same narrowing as HumanLogic.prompt_action: card, then target, then guess.
+	def _pick_prompt(self):
+		if self.selectable and len(self.selectable) == 1:
+			return "Click your card to play it"       # only one card can be played, nothing to choose between
+		return "Click a card to pick it, click it again to play it"
+
 	def _push(self):
 		# what the screen needs to show to be back at this step
-		self.history.append((self.pending, self.selectable, self.selected_card, self.target_choices, self._asked))
+		self.history.append((self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices, self._asked))
 
-	# Take back the last choice (Esc, right click, or clicking the chosen card again). Nothing has been sent to the
+	# Take back the last step (Esc, right click, or clicking the played card again). Nothing has been sent to the
 	# server yet at this point, the move is only sent once the last choice is made, so this is only a screen change.
 	def _back(self):
-		if not self.view or not self.history:
+		if not self.view:
 			return
-		self.pending, self.selectable, self.selected_card, self.target_choices, asked = self.history.pop()
+		if not self.history:
+			if self.pending_card is not None:       # just a card lifted: put it back down
+				self.pending_card = None
+				self.redraw()
+				self._ask(self._pick_prompt(), [])
+			return
+		self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices, asked = self.history.pop()
 		self._refresh_hover()
 		self.redraw()
 		self._ask(*asked)
 
 	def _card_click(self, index):
-		if index == self.selected_card:
-			self._back()
-		else:
-			self._choose_card(index)
+		if self.selected_card is not None:          # already played: clicking the card again takes it back
+			if index == self.selected_card:
+				self._back()
+			return
+		if not self.selectable or index not in self.selectable:
+			return
+		if len(self.selectable) == 1 or index == self.pending_card:    # the only playable card, or confirming a lifted one
+			return self._choose_card(index)
+		self.pending_card = index                   # first click: lift it, a second click plays it
+		self.redraw()
+		self._ask("Click %s again to play it, or click the other card" % card_name(self.view.hand[index].value), [])
 
 	def _choose_card(self, index):
+		self.pending_card = index      # a step back from here (Esc) leaves this card lifted, not played
 		self._push()
+		self.pending_card = None
 		self.selected_card = index
 		self.pending = [a for a in self.pending if a.card_index == index]
 		self.selectable = None
