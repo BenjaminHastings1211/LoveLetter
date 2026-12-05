@@ -45,6 +45,7 @@ BOT_NAMES = ["Gus", "Mabel", "Otis", "Pearl", "Rex", "Ziggy", "Nova", "Biscuit",
 BOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py")   # bots are separate processes that join over TCP
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
+RESET_GRACE = 90               # seconds a room with no human connected waits for someone to come back (a rejoin with a token) before it resets
 MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
 MAX_NAME_LENGTH = 20
 MAX_CHAT_LENGTH = 200
@@ -129,6 +130,7 @@ class Server:
 		if pack is not None:
 			load_pack(pack)
 		self.point_threshold = point_threshold
+		self._reset_timer = None    # pending reset of an abandoned room, see _reset_when_abandoned
 		self._spectators_seen = 0   # spectators get negative pids, -1, -2, ... never reused
 		self.host_pid = None  # first human in the room, may use /start and /exit
 		self.pace = "normal"  # animation speed for everyone, see PACES
@@ -186,8 +188,21 @@ class Server:
 	def _abandoned(self):
 		return not any(s.conn is not None and not s.is_bot for s in self.sessions.values())
 
+	# nobody human is left: give them RESET_GRACE seconds to come back with their token, then start over
+	def _reset_when_abandoned(self):
+		if self._abandoned() and self._reset_timer is None:
+			self._reset_timer = asyncio.get_running_loop().call_later(RESET_GRACE, self._reset_if_abandoned)
+
+	def _reset_if_abandoned(self):
+		self._reset_timer = None
+		if self._abandoned():
+			self._reset()
+
 	def _reset(self):
 		log.info("Everyone left, back to an empty lobby")
+		if self._reset_timer is not None:
+			self._reset_timer.cancel()
+			self._reset_timer = None
 		self._cancel_timer()
 		self._turn_serial += 1
 		for s in list(self.sessions.values()):
@@ -314,16 +329,12 @@ class Server:
 		if session.spectator or self.game.state == LOBBY:
 			self._remove_session(session)
 			self._ensure_host()
-			if self._abandoned():
-				self._reset()
-				return
 			self._roster_changed()
+			self._reset_when_abandoned()
 			return
 
 		self._ensure_host()
-		if self._abandoned():
-			self._reset()
-			return
+		self._reset_when_abandoned()
 		if self.game.state == PLAYING and self.game.current_pid == session.pid:
 			self._start_turn_io()  # re-arms the timer with the short disconnected timeout
 
@@ -333,13 +344,21 @@ class Server:
 		if session is not None:
 			conn.reply(req_id, False, error="already joined")
 			return session
+		if self._reset_timer is not None:      # somebody is back, the room is not abandoned any more
+			self._reset_timer.cancel()
+			self._reset_timer = None
 
 		token = msg.get("token")
-		if token is not None:
-			session = self.by_token.get(token) if isinstance(token, str) else None
+		session = self.by_token.get(token) if isinstance(token, str) else None
+		if token is not None:       # only the start of a token is logged, it is a password for the seat
+			who = msg.get("name") if isinstance(msg.get("name"), str) else "?"
+			log.info("%s is trying to rejoin with token %s...", who, str(token)[:6])
 			if session is None:
-				conn.reply(req_id, False, error="unknown token")
-				return None
+				log.info("token %s... is not known (the seat was released when they left, or the room was reset): %s joins as a new player instead",
+					str(token)[:6], who)
+		# a token the server no longer knows (a spectator's seat is gone the moment they disconnect, a reset room or
+		# a restarted server forgot it) is not an error: the player just joins again by name
+		if session is not None:
 			if session.conn is not None:
 				session.conn.close()
 			session.conn = conn
@@ -347,7 +366,7 @@ class Server:
 				self.host_pid = session.pid
 			conn.reply(req_id, pid=session.pid, token=session.token, name=session.name, color=session.color,
 				host=self.host_pid == session.pid, rejoined=True, spectator=session.spectator, pack=proto.pack_to_dict())
-			log.info("%s reconnected", session.name)
+			log.info("token accepted: %s has returned (%s)", session.name, "watching" if session.spectator else "seat %d" % (self.game.players.index(session.pid) + 1))
 			self._send_state(session)
 			return session
 
@@ -896,6 +915,8 @@ class Server:
 			except (OSError, NotImplementedError, ValueError):
 				pass
 			self._cancel_timer()
+			if self._reset_timer is not None:
+				self._reset_timer.cancel()
 			for name in list(self.bots):
 				self._reap_bot(name)
 			server.close()

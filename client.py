@@ -7,6 +7,8 @@ If you get disconnected, rejoin your seat with the token printed when you joined
 
 import argparse
 import asyncio
+import os
+import shlex
 import sys
 import threading
 import sys
@@ -40,6 +42,7 @@ class Client:
 		self.name = name
 		self.token = token
 		self.pid = None
+		self.joined = False
 		self.public = None
 		self.colors = {}    # player name -> "#rrggbb"
 		self.kinds = {}     # bot name -> "easy" | "normal" | "hard" (for the UI only)
@@ -157,6 +160,7 @@ class Client:
 				return False
 			self.pid = msg["pid"]
 			self.token = msg["token"]
+			self.joined = True
 			print("Joined as %s%s. To reclaim your seat after a disconnect: --token %s" % (self._color(msg["name"]), " (host: /start, /exit)" if msg.get("host") else "", self.token))
 		elif not msg["ok"]:
 			print("! %s" % msg["error"])
@@ -174,6 +178,20 @@ class Client:
 		self._send({"cmd": "play", **proto.action_to_dict(action)})
 
 
+def rejoin_command(name, host, port, token):
+	"""The command line that gets this player back into their seat: the same interpreter family and script that
+	started this client, the name, --host / --port only when they are not the defaults, and the token."""
+	python = os.path.basename(sys.executable or "")
+	python = "python3" if python.startswith("python3") or not python else "python"   # python3.13 -> python3
+	parts = [python, os.path.basename(sys.argv[0]) or "gui_client.py", name]
+	if host != "127.0.0.1":
+		parts += ["--host", host]
+	if port != 9000:
+		parts += ["--port", str(port)]
+	parts += ["--token", token]
+	return " ".join(shlex.quote(p) for p in parts)
+
+
 if __name__ == '__main__':
 	parser = argparse.ArgumentParser()
 	parser.add_argument("name")
@@ -182,7 +200,11 @@ if __name__ == '__main__':
 	parser.add_argument("--token")
 	args = parser.parse_args()
 
+	client = Client(args.name, args.token)
 	try:
-		asyncio.run(Client(args.name, args.token).run(args.host, args.port))
+		asyncio.run(client.run(args.host, args.port))
 	except (KeyboardInterrupt, ConnectionError):
 		pass
+	finally:
+		if client.token and client.joined:
+			print("\nTo rejoin your seat:\n  " + rejoin_command(args.name, args.host, args.port, client.token))

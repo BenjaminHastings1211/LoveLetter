@@ -113,7 +113,8 @@ class Table:
 
 
 class Layout:
-	PLATE_HALF = 70      # half the width reserved for a seat's name plate
+	PLATE_HALF = 92      # half the width reserved for a seat's name plate
+	PLATE_HH = 25        # half its height
 	def __init__(self, W, H, ids, me, points=None, rank=None):
 		self.W, self.H, self.ids, self.me = W, H, ids, me
 		self.rank = rank if rank is not None else []   # the scoreboard order of the last draw, updated by board_order()
@@ -132,7 +133,7 @@ class Layout:
 		#             the plate the wider one: card_w <= (table_w / 2 - 124) / 2.36
 		card_h = min(H * 0.17, (H - 200) / 4)
 		if n > 2:
-			card_h = min(card_h, min((table_w / 2 - 54) / 3.44, (table_w / 2 - 124) / 2.36) * CARD_ASPECT)
+			card_h = min(card_h, min((table_w / 2 - 54) / 3.44, (table_w / 2 - (self.PLATE_HALF + 54)) / 2.36) * CARD_ASPECT)
 		self.card_h = max(50, min(220, card_h))
 		self.disc_w = self.card_w = self.card_h / CARD_ASPECT
 
@@ -175,7 +176,8 @@ class Layout:
 	def plate_xy(self, pid):
 		sx, sy = self.seat[pid]
 		h = self.hand_h(pid)
-		return sx, (sy + h / 2 + 22) if pid in self.plate_below else (sy - h / 2 - 22)
+		gap = self.PLATE_HH + 3
+		return sx, (sy + h / 2 + gap) if pid in self.plate_below else (sy - h / 2 - gap)
 
 	def disc_center(self, pid):
 		# a card height and a bit in front of the hand (towards the middle), and sideways halfway to the middle,
@@ -196,7 +198,7 @@ class Layout:
 		px, py = self.plate_xy(pid)
 		xs += [px - self.PLATE_HALF, px + self.PLATE_HALF]
 		dy = self.disc_center(pid)[1]
-		ys = [sy - h / 2 - 12, sy + h / 2, dy - h / 2, dy + h / 2, py - 19, py + 19]
+		ys = [sy - h / 2 - 12, sy + h / 2, dy - h / 2, dy + h / 2, py - self.PLATE_HH, py + self.PLATE_HH]
 		return min(xs), min(ys), max(xs), max(ys)
 
 	def mat_center(self, pid):

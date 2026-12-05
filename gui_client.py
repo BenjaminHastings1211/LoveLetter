@@ -11,6 +11,7 @@ import asyncio
 from collections import namedtuple
 import queue
 import re
+import sys
 import threading
 import time
 import tkinter as tk
@@ -22,7 +23,7 @@ from PIL import Image, ImageDraw, ImageTk
 import bubbles
 import protocol as proto
 from anim import Animator, Seq, Call
-from client import Client
+from client import Client, rejoin_command
 from scenes import Scenes
 from table import Table, Layout, TextSprite, CARD_ASPECT
 from Deck import CARD_NAMES, CARD_DISTRIBUTION, card_name, set_pack, card_image_path
@@ -152,7 +153,7 @@ class GuiClient(Client):
 			self._chat_ids.discard(msg["reply_to"])
 			if not msg["ok"]:
 				self.ui.post(self.ui.log, "! %s" % msg["error"], "bad")
-				self.ui.post(self.ui.restore_deal_label)      # a /start the server refused
+			self.ui.post(self.ui.deal_answered)      # a /start was accepted or refused, the label can be clicked again
 		elif not msg["ok"]:
 			self.ui.post(self.ui.play_rejected, msg["error"])
 
@@ -188,6 +189,8 @@ class App:
 		self.turn_deadline = None
 		self.pending = None      # actions still compatible with the choices made so far
 		self.closing = False
+		self.fail = None           # why joining failed, printed to the terminal when the window never opened
+		self.joined_ok = False     # the server took us in, so there is a token worth printing when the window closes
 
 		self.table = Table()       # what is on the table right now, the canvas is drawn from it
 		self.sprites = []          # cards in the air
@@ -206,6 +209,7 @@ class App:
 		self.preview = None        # {"index", "value"} of that card, until the server confirms the move or it is taken back
 		self.history = []          # snapshots of the choices before each step, so a step can be taken back
 		self._asked = ("", [])
+		self._deal_pending = False  # a /start is out and not answered yet
 		self.deal_label = None     # "Start game" / "Next hand" on the deck, for the host, while no round is running
 		self._deal_last = None     # the same, kept so a refused /start can put it back
 		self.selectable = None     # hand indexes that can be clicked right now
@@ -383,6 +387,8 @@ class App:
 
 	def joined(self, name, token, host, spectator=False):
 		self.my_name = name
+		self.joined_ok = True
+		self.root.deiconify()      # the window stays hidden until the server has taken us in
 		self.status.configure(text="Joined as %s" % name)
 		self.log("Joined as %s. To reclaim your seat after a disconnect: --token %s" % (name, token))
 		if spectator:
@@ -396,21 +402,18 @@ class App:
 		self.deal_label = self._deal_last = label
 		self.redraw()
 
-	def restore_deal_label(self):
-		if self._deal_last and not self.deal_label:
-			self.deal_label = self._deal_last
-			self.redraw()
+	def deal_answered(self):
+		self._deal_pending = False
 
 	def _is_host(self):
 		host = self.client.host      # the join reply says True / False, the lobby after that gives the host's name
 		return host is True or (bool(host) and host == getattr(self, "my_name", None))
 
 	def _deal_click(self):
-		if not self.deal_label:
+		if not self.deal_label or self._deal_pending:
 			return
-		self.deal_label = None      # one click, one /start
-		self.client.chat("/start")
-		self.redraw()
+		self._deal_pending = True   # one click, one /start at a time. The label stays up: hiding it until the server
+		self.client.chat("/start")  # answers made it flicker whenever the start was refused (too few players)
 
 	def _deal_active(self):
 		return bool(self.deal_label and self._is_host())
@@ -558,14 +561,14 @@ class App:
 		difficulty, "You" or "Human", OUT), and the points big on the right. Returns its canvas items."""
 		c, t = self.canvas, self.table
 		px, py = L.plate_xy(pid)
-		half, hh = L.PLATE_HALF, 19
+		half, hh = L.PLATE_HALF, L.PLATE_HH
 		x0, x1, y0, y1 = px - half, px + half, py - hh, py + hh
 		color = t.colors.get(pid) or FG
 		items = [bubbles._round_rect(c, x0, y0, x1, y1, 8, fill=PLATE, outline=bubbles.mix(PLATE, color, 0.35)),
 			bubbles._round_rect(c, x0 + 3, y0 + 4, x0 + 7, y1 - 4, 2, fill=color, outline="")]
 		name = t.names[pid]
 		show_points = not t.in_lobby
-		room = (x1 - 8 - (46 if show_points else 0)) - (x0 + 14)
+		room = (x1 - 10 - (54 if show_points else 0)) - (x0 + 16)
 		if self.plate_font.measure(name) > room:
 			while len(name) > 1 and self.plate_font.measure(name + "…") > room:
 				name = name[:-1]
@@ -574,13 +577,13 @@ class App:
 		second = [kind or ("You" if pid == t.me else "Human")]
 		if not alive:
 			second.append("OUT")
-		items.append(c.create_text(x0 + 14, py - 8, text=name, anchor="w", fill=color, font=self.plate_font))
-		items.append(c.create_text(x0 + 14, py + 9, text=" · ".join(second), anchor="w", fill=BAD if not alive else MUTED, font=("Helvetica", 9)))
+		items.append(c.create_text(x0 + 16, py - 9, text=name, anchor="w", fill=color, font=self.plate_font))
+		items.append(c.create_text(x0 + 16, py + 11, text=" · ".join(second), anchor="w", fill=BAD if not alive else MUTED, font=("Helvetica", 11)))
 		if show_points:
 			pts = t.shown_points.get(pid, 0)
-			items.append(c.create_line(x1 - 44, y0 + 6, x1 - 44, y1 - 6, fill=bubbles.mix(PLATE, color, 0.35)))
-			items.append(c.create_text(x1 - 24, py - 4, text=str(pts), fill=ACCENT, font=("Helvetica", 18, "bold")))
-			items.append(c.create_text(x1 - 24, py + 12, text="pt" if pts == 1 else "pts", fill=MUTED, font=("Helvetica", 8)))
+			items.append(c.create_line(x1 - 52, y0 + 8, x1 - 52, y1 - 8, fill=bubbles.mix(PLATE, color, 0.35)))
+			items.append(c.create_text(x1 - 28, py - 4, text=str(pts), fill=ACCENT, font=("Helvetica", 18, "bold")))
+			items.append(c.create_text(x1 - 28, py + 13, text="pts", fill=MUTED, font=("Helvetica", 8)))
 		return items
 
 	def _draw_board(self, L):
@@ -777,13 +780,23 @@ class App:
 			self.status.configure(text="Round over")
 			self.info.configure(text="Waiting for the host to start the next round...")
 
+	def _give_up(self, text):
+		"""Never got in (refused, unreachable): no window, the reason goes to the terminal."""
+		self.fail = self.fail or text
+		self.closing = True
+		self.root.destroy()
+
 	def disconnected(self):
+		if not self.joined_ok and not self.closing:
+			return self._give_up("Disconnected from the server before joining")
 		if not self.closing:
 			self.clear_turn()
 			self.status.configure(text="Disconnected from server")
 			self.log("Disconnected from server", "bad")
 
 	def fatal(self, text):
+		if not self.joined_ok:
+			return self._give_up(text)
 		self.status.configure(text=text)
 		self.log(text, "bad")
 		messagebox.showerror("Love Letter", text)
@@ -979,13 +992,21 @@ def main():
 	args = parser.parse_args()
 
 	root = tk.Tk()
+	root.withdraw()      # shown by App.joined() once the server accepts us
 	name = args.name
 	if not name:
 		name = simpledialog.askstring("Love Letter", "Your name:", parent=root)
 		if not name:
 			return
-	App(root, name, args.host, args.port, args.token)
-	root.mainloop()
+	app = App(root, name, args.host, args.port, args.token)
+	try:
+		root.mainloop()
+		if not app.joined_ok:
+			print(app.fail or "Could not join: closed before joining", file=sys.stderr)
+			sys.exit(1)
+	finally:       # closed, crashed or interrupted: say how to get the seat back
+		if app.joined_ok and app.client.token:
+			print("\nTo rejoin your seat:\n  " + rejoin_command(app.my_name, args.host, args.port, app.client.token))
 
 
 if __name__ == '__main__':
