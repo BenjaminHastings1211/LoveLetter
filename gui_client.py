@@ -34,7 +34,7 @@ from TerminalRender import describe_round_result
 Step = namedtuple("Step", "pending selectable pending_card selected_card target_choices asked")
 
 # animation speed per pace the host can pick (1.0 = the speed the animations are written at)
-PACE_SPEED = {"fast": 1.8, "normal": 1.0, "slow": 0.6}
+PACE_SPEED = {"fast": 2.2, "normal": 1.4, "slow": 1.0}   # "slow" is the speed the animations were written at, nobody plays slower than that
 
 FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
 
