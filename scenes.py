@@ -348,13 +348,10 @@ class Scenes:
 
 		def build():
 			t, L = self.t, self.layout()
+			mine = target == t.me      # no ? or X for me, I already know
 			hand = t.hands.get(target) or []
 			if not hand:
 				return Wait(0)
-			if target == t.me:
-				# my own card is already face up for me and I know what the guess is: nothing to build up. A hit
-				# just sends the card to my pile, a miss shows nothing
-				return self.to_discard(target, ev.guessed_value) if ev.guess_correct else Wait(0.4)
 			key = hand.pop()
 			t.shift[target].dx = 0.0
 			x, y = L.hand_xy(target, 0, 1)
@@ -362,7 +359,7 @@ class Scenes:
 			up_h = L.card_h * SHOWN_H
 			steps = [Call(lambda: self.sprites.append(s)),
 				self.move(s, key, L.mat_center(target), up_h),
-				Call(lambda: setattr(s, "badge", "accuse")), Wait(1.4)]
+				Call(lambda: setattr(s, "badge", "accuse") if not mine else None), Wait(1.4)]
 
 			if ev.guess_correct:
 				value = ev.guessed_value
@@ -370,13 +367,14 @@ class Scenes:
 				def land():
 					self.sprites.remove(s)
 					t.discards[target].append(value)
-				steps += [Call(lambda: setattr(s, "badge", None)), self.flip(s, value, 0.4), Wait(0.7),
+				# my own card is already face up, so it is not turned over, but it waits as long as it would for a watcher
+				steps += [Call(lambda: setattr(s, "badge", None)), Wait(0.4) if mine else self.flip(s, value, 0.4), Wait(0.7),
 					Lazy(lambda: self.move(s, value, L.disc_xy(target, len(t.discards[target])), L.card_h)), Call(land)]
 			else:
 				def back():
 					self.sprites.remove(s)
 					hand.append(key)
-				steps += [Call(lambda: setattr(s, "badge", "wrong")), Wait(1.1), Call(lambda: setattr(s, "badge", None)),
+				steps += [Call(lambda: setattr(s, "badge", "wrong") if not mine else None), Wait(1.1), Call(lambda: setattr(s, "badge", None)),
 					self.move(s, key, L.hand_xy(target, 0, 1), L.hand_h(target)), Call(back)]
 			return Seq(*steps)
 		return Lazy(build)

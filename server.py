@@ -38,7 +38,7 @@ DISCONNECTED_TURN_TIMEOUT = 3  # a player whose connection dropped is auto-playe
 BOT_KINDS = {"easy": "random", "normal": "smart", "hard": "montecarlo"}
 BOT_KIND_ALIASES = {"random": "easy", "smart": "normal", "heuristic": "normal", "monte": "hard", "montecarlo": "hard", "montycarlo": "hard", "mc": "hard"}
 DEFAULT_BOT_KIND = "normal"
-# bots are named from this list (plus their difficulty, "Gus (easy)"), in random order
+# bots are named from this list, in random order
 BOT_NAMES = ["Gus", "Mabel", "Otis", "Pearl", "Rex", "Ziggy", "Nova", "Biscuit", "Waffles", "Pixel", "Maple", "Bruno", "Clover",
 	"Fig", "Hazel", "Juno", "Kiwi", "Luna", "Milo", "Nugget", "Olive", "Pepper", "Quill", "Roxy", "Sprout", "Tango", "Wilbur",
 	"Yara", "Basil", "Cosmo", "Dexter", "Ember", "Finn", "Ginger", "Harlow", "Iggy", "Jasper", "Koda", "Mochi", "Pickle"]
@@ -796,14 +796,14 @@ class Server:
 	def _spawn_bot(self, kind):
 		wire_kind = BOT_KINDS[kind]
 		taken = self._session_names() | set(self.bots)
-		free = [n for n in BOT_NAMES if "%s (%s)" % (n, kind) not in taken]
+		free = [n for n in BOT_NAMES if n not in taken]
 		if free:
-			name = "%s (%s)" % (random.choice(free), kind)
+			name = random.choice(free)
 		else:
 			number = 1
-			while "Bot%d (%s)" % (number, kind) in taken:
+			while "Bot%d" % number in taken:
 				number += 1
-			name = "Bot%d (%s)" % (number, kind)
+			name = "Bot%d" % number
 		host, port = self.address
 		proc = subprocess.Popen(
 			[sys.executable, BOT_SCRIPT, name, "--kind", wire_kind, "--host", host, "--port", str(port)],
