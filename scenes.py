@@ -69,12 +69,13 @@ class Scenes:
 
 	# ------------------------------------------------------------ single moves
 
-	def to_discard(self, pid, value):
-		"""A card leaves pid's hand and lands face up on their discard pile."""
+	def to_discard(self, pid, value, index=None):
+		"""A card leaves pid's hand and lands face up on their discard pile. `index` says which card in the
+		hand when the caller knows (two cards of the same value)."""
 		def build():
 			t, L = self.t, self.layout()
 			hand = t.hands.get(pid) or []
-			idx = self._hand_index(pid, value)
+			idx = index if (index is not None and index < len(hand)) else self._hand_index(pid, value)
 			if idx is None:       # nothing visible to move, just show the card
 				return Call(lambda: t.discards[pid].append(value))
 			count = len(hand)
@@ -92,6 +93,31 @@ class Scenes:
 			hand.pop(idx)
 			dst = L.disc_xy(pid, len(t.discards[pid]))
 			return Par(self.fly(key_from, value, src, dst, L.hand_h(pid), L.disc_h, lambda: t.discards[pid].append(value)), slide)
+		return Lazy(build)
+
+	def to_hand(self, pid, value, index):
+		"""The opposite of to_discard: the card on top of pid's discard pile goes back into their hand at `index`
+		(a play that was only previewed on this screen is taken back)."""
+		def build():
+			t, L = self.t, self.layout()
+			pile = t.discards.get(pid) or []
+			if not pile or pile[-1] != value:
+				return Wait(0)
+			src = L.disc_xy(pid, len(pile) - 1)
+			pile.pop()
+			hand = t.hands[pid]
+			count = len(hand)
+			idx = min(index, count)
+			shift = t.shift[pid]
+			slide = Wait(0)
+			if count == 1:        # the card that stayed makes room
+				slide = Tween(shift, {"dx": shift.dx + L.hand_xy(pid, 1 - idx, 2)[0] - L.hand_xy(pid, 0, 1)[0]}, FLY, ease_in_out)
+			dst = L.hand_xy(pid, idx, count + 1)
+
+			def land():
+				hand.insert(idx, value)
+				shift.dx = 0.0
+			return Par(slide, self.fly(value, value, src, dst, L.disc_h, L.hand_h(pid), land))    # slide first: land() resets the offset, it must run last
 		return Lazy(build)
 
 	def draw(self, pid, face=None, source=None):
@@ -120,7 +146,7 @@ class Scenes:
 			def land():
 				hand.append(key_to)
 				shift.dx = 0.0
-			return Par(self.fly("back", key_to, src, dst, h_from, L.hand_h(pid), land), slide)
+			return Par(slide, self.fly("back", key_to, src, dst, h_from, L.hand_h(pid), land))     # slide first: land() resets the offset, it must run last
 		return Lazy(build)
 
 	def swap(self, a, b, new_hand):
@@ -405,12 +431,13 @@ class Scenes:
 		steps.append(Call(lambda: self.on_commit(public, hand, me)))
 		return Seq(*steps)
 
-	def play(self, ev, public, hand, me, text=None):
+	def play(self, ev, public, hand, me, text=None, skip_play=False):
 		"""A card is played: it flies to the pile and turns face up, then whatever it did
 		(swap, Priest peek, Baron comparison, forced discard, replacement draw). Then its line goes in the log
 		(`text`), a point it earned flies to the scoreboard, and the next player draws.
 		public/hand are the state after the event."""
-		steps = [self.to_discard(ev.pid, ev.card_value)]
+		# skip_play: this screen already showed the card going to the pile when it was played (see the GUI's preview)
+		steps = [] if skip_play else [self.to_discard(ev.pid, ev.card_value)]
 		if ev.swap and ev.target_pid is not None:
 			steps += [Wait(PAUSE), self.swap(ev.pid, ev.target_pid, hand)]
 		if ev.card_value == 2 and ev.target_pid is not None:

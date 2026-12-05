@@ -22,7 +22,7 @@ from PIL import Image, ImageTk
 
 import bubbles
 import protocol as proto
-from anim import Animator
+from anim import Animator, Seq, Call
 from client import Client
 from scenes import Scenes
 from table import Table, Layout, TextSprite, CARD_ASPECT
@@ -180,8 +180,9 @@ class App:
 		self.fast = queue.Queue()  # things shown at once, not held back by animations (chat bubbles)
 		self.bubbles = {}          # seat key -> {"lines", "t0", "dur"}, one per player, the newest message wins
 		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=12)
-		self.pending_card = None   # the card lifted but not played yet: click it again to play it, or click the other card
-		self.selected_card = None  # the card that has been played (confirmed), while its target / guess is still being picked
+		self.pending_card = None   # the card lifted but not played yet: click the dotted spot on your pile / top of your mat to play it
+		self.selected_card = None  # a card has been played (to the pile, on this screen only) and its target / guess is being picked
+		self.preview = None        # {"index", "value"} of that card, until the server confirms the move or it is taken back
 		self.history = []          # snapshots of the choices before each step, so a step can be taken back
 		self._asked = ("", [])
 		self.selectable = None     # hand indexes that can be clicked right now
@@ -204,6 +205,7 @@ class App:
 		self.canvas.pack(side="left", fill="both", expand=True)
 		self.canvas.bind("<Configure>", lambda e: self.redraw())
 		self.canvas.bind("<Motion>", self._hover_move)
+		self.canvas.bind("<Button-1>", self._confirm_click, add="+")
 		for ev in ("<Button-2>", "<Button-3>"):         # right click (Button-2 on a Mac)
 			self.canvas.bind(ev, lambda e: self._back())
 		root.bind("<Escape>", lambda e: self._back())
@@ -353,6 +355,7 @@ class App:
 			self.clear_turn()
 		# the table is up already: a seat for everyone who has joined and the deck where it will be dealt from,
 		# so when the game starts the deal just plays on this table
+		self.preview = None
 		me = getattr(self, "my_name", None) or self.client.name
 		self.table.lobby(players, me if me in players else None, sum(CARD_DISTRIBUTION), colors or self.client.colors)
 		self.sprites.clear()
@@ -372,10 +375,24 @@ class App:
 		self.redraw()
 
 	def start_round(self, public, hand, pid):
+		self.preview = None
 		self.animator.run(self.scenes.deal(public, hand, pid))
 
 	def play_event(self, public, hand, pid, event, text):
 		self.submitted = None      # the server accepted whatever we sent
+		# my own play was already shown going to the pile (the preview), so its first flight is skipped. If the
+		# server played something else for me (the turn timed out), put the previewed card back at once.
+		skip_play = False
+		pv = self.preview
+		if pv and event.pid == pid:
+			self.preview = None
+			if pv["value"] == event.card_value:
+				skip_play = True
+			else:
+				t = self.table
+				if t.discards.get(pid) and t.discards[pid][-1] == pv["value"]:
+					t.discards[pid].pop()
+					t.hands[pid].insert(min(pv["index"], len(t.hands[pid])), pv["value"])
 		# a Priest played on me: the server only tells the player who played it what the card was, but it is
 		# my own card, so I can say what they saw (the table still has my hand from before this event)
 		if event.card_value == 2 and event.target_pid == pid and event.revealed_value is None and self.table.hands.get(pid):
@@ -386,7 +403,7 @@ class App:
 			self.log(text)
 			return self.show_board(public, hand, pid)
 		# the log line comes after the animation, and the turn that follows is held until it is over
-		self.animator.run(self.scenes.play(event, public, hand, pid, text))
+		self.animator.run(self.scenes.play(event, public, hand, pid, text, skip_play=skip_play))
 
 	def showdown(self, public, hand, pid, result):
 		# the round is over: every hand still held is turned over (a server that sends no cards, nothing to show)
@@ -400,8 +417,14 @@ class App:
 		if self.submitted:     # the server did not take the move, let the player choose again
 			view, deadline = self.submitted
 			self.submitted = None
-			if deadline - time.monotonic() > 0:
-				self.begin_turn(view, deadline - time.monotonic())
+
+			def again():
+				if deadline - time.monotonic() > 0:
+					self.begin_turn(view, deadline - time.monotonic())
+			if self.preview:   # the card shown on the pile goes back to the hand first
+				self.animator.run(Seq(self._return_preview(), Call(again)))
+			else:
+				again()
 
 	# ------------------------------------------------------------ table drawing
 
@@ -498,7 +521,7 @@ class App:
 				x, y = L.hand_xy(pid, j, len(hand))
 				x += dx
 				playable = pid == me and bool(self.selectable) and j in self.selectable
-				raised = pid == me and j in (self.pending_card, self.selected_card)
+				raised = pid == me and j == self.pending_card
 				lift = 22 if raised else 0
 				img = c.create_image(x, y - lift, image=self.card_img(key, h))
 				items.append(img)
@@ -530,7 +553,12 @@ class App:
 				for j, v in enumerate(disc):
 					bx, by = L.disc_xy(pid, j)
 					items.append(c.create_image(bx, by, image=self.card_img(v, dh)))
-			else:
+			if pid == me and self.pending_card is not None and self.selected_card is None:
+				# a card is picked up: this is where it is played
+				bx, by = L.disc_xy(pid, len(disc))
+				c.create_rectangle(bx - dw / 2, by - dh / 2, bx + dw / 2, by + dh / 2, outline=ACCENT, width=2, dash=(6, 4))
+				c.create_text(bx, by, text="Play", fill=ACCENT, font=("Helvetica", 13, "bold"))
+			elif not disc:
 				bx, by = L.disc_xy(pid, 0)
 				items.append(c.create_rectangle(bx - dw / 2, by - dh / 2, bx + dw / 2, by + dh / 2, outline="#2f8a60", dash=(4, 4)))
 
@@ -672,16 +700,17 @@ class App:
 	def _pick_prompt(self):
 		if self.selectable and len(self.selectable) == 1:
 			return "Click your card to play it"       # only one card can be played, nothing to choose between
-		return "Click a card to pick it, click it again to play it"
+		return "Click a card to pick it up"
 
 	def _push(self):
 		# what the screen needs to show to be back at this step
 		self.history.append((self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices, self._asked))
 
-	# Take back the last step (Esc, right click, or clicking the played card again). Nothing has been sent to the
-	# server yet at this point, the move is only sent once the last choice is made, so this is only a screen change.
+	# Take back the last step (Esc or right click). Nothing has been sent to the server yet at this point, the
+	# move is only sent once the last choice is made, so this is only a change on this screen: a card that
+	# was played to the pile for show flies back to the hand.
 	def _back(self):
-		if not self.view:
+		if not self.view or self.animator.busy:
 			return
 		if not self.history:
 			if self.pending_card is not None:       # just a card lifted: put it back down
@@ -689,43 +718,80 @@ class App:
 				self.redraw()
 				self._ask(self._pick_prompt(), [])
 			return
-		self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices, asked = self.history.pop()
+		state = self.history.pop()
+		if state[3] is None and self.preview:        # back at choosing a card: the played card returns to the hand first
+			self.selectable = None
+			self.target_choices = None
+			self._ask("", [])
+			self._refresh_hover()
+			self.redraw()
+			self.animator.run(Seq(self._return_preview(), Call(lambda: self._restore(state))))
+		else:
+			self._restore(state)
+
+	def _restore(self, state):
+		self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices, asked = state
 		self._refresh_hover()
 		self.redraw()
 		self._ask(*asked)
 
+	def _return_preview(self):
+		pv, self.preview = self.preview, None
+		return self.scenes.to_hand(self.table.me, pv["value"], pv["index"])
+
 	def _card_click(self, index):
-		if self.selected_card is not None:          # already played: clicking the card again takes it back
-			if index == self.selected_card:
-				self._back()
-			return
+		if self.selected_card is not None or self.animator.busy:
+			return                                  # already played, or in the middle of a move
 		if not self.selectable or index not in self.selectable:
 			return
-		if len(self.selectable) == 1 or index == self.pending_card:    # the only playable card, or confirming a lifted one
+		if len(self.selectable) == 1:               # the only playable card: nothing to pick between, one click plays it
 			return self._choose_card(index)
-		self.pending_card = index                   # first click: lift it, a second click plays it
+		if index == self.pending_card:              # picked up already: clicking it again puts it back down
+			self.pending_card = None
+			self.redraw()
+			return self._ask(self._pick_prompt(), [])
+		self.pending_card = index                   # lift it. It is played from the pile spot / top of the mat
 		self.redraw()
-		self._ask("Click %s again to play it, or click the other card" % card_name(self.view.hand[index].value), [])
+		self._ask("Click the dotted spot on your pile (or the top of your mat) to play %s, or pick the other card"
+			% card_name(self.view.hand[index].value), [])
+
+	def _confirm_click(self, e):
+		# the lifted card is played by clicking the strip of your mat above the hand (where the next discard goes)
+		if not self.view or self.pending_card is None or self.selected_card is not None or self.animator.busy:
+			return
+		me = self.table.me
+		if me not in self.table.names:
+			return
+		x0, y0, x1, y1 = self.layout().play_zone(me)
+		if x0 <= e.x <= x1 and y0 <= e.y <= y1:
+			self._choose_card(self.pending_card)
 
 	def _choose_card(self, index):
-		self.pending_card = index      # a step back from here (Esc) leaves this card lifted, not played
+		value = self.view.hand[index].value
+		self.pending_card = index      # a step back from here leaves this card lifted, not played
 		self._push()
 		self.pending_card = None
 		self.selected_card = index
 		self.pending = [a for a in self.pending if a.card_index == index]
 		self.selectable = None
-		names = self.view.public.names
 		targets = sorted({a.target for a in self.pending if a.target is not None})
-		if not targets:
+
+		def proceed():
+			# the card is on the pile now, carry on with whatever it needs
+			if not targets:
+				if value in (1, 2, 3, 5, 6):
+					self.log("Nobody to target, the card has no effect")
+				return self._submit(self.pending[0])
+			self.target_choices = {t: (lambda t=t: self._choose_target(t)) for t in targets}
+			self._refresh_hover()
 			self.redraw()
-			if self.view.hand[index].value in (1, 2, 3, 5, 6):
-				self.log("Nobody to target, the card has no effect")
-			return self._submit(self.pending[0])
-		card = card_name(self.view.hand[index].value)
-		self.target_choices = {t: (lambda t=t: self._choose_target(t)) for t in targets}
-		self._refresh_hover()
+			self._ask("Click a player to target with %s\n(Esc or right click to take the card back)" % card_name(value), [])
+
+		# played to the pile on this screen only, the server hears about it with the last choice
+		self.preview = {"index": index, "value": value}
+		self._ask("", [])
 		self.redraw()
-		self._ask("Click a player to target with %s\n(click the card again, Esc or right click to go back)" % card, [])
+		self.animator.run(Seq(self.scenes.to_discard(self.table.me, value, index), Call(proceed)))
 
 	def _choose_target(self, target):
 		self._push()
@@ -737,7 +803,7 @@ class App:
 		if not guesses:
 			return self._submit(self.pending[0])
 		name = self.view.public.names[target]
-		self._ask("Guess %s's hand\n(click your card again, Esc or right click to go back)" % name,
+		self._ask("Guess %s's hand\n(Esc or right click to go back)" % name,
 			[("%d %s" % (g, card_name(g)), lambda g=g: self._choose_guess(g), g) for g in guesses])
 
 	def _choose_guess(self, guess):

@@ -143,6 +143,12 @@ class Layout:
 			if fy == 1.0:
 				self.plate_below.add(pid)
 
+	def play_zone(self, pid):
+		"""The strip of a seat's mat above its hand (where the discard pile sits): clicking it plays the lifted card."""
+		x0, y0, x1, y1 = self.mat(pid)
+		sy = self.seat[pid][1]
+		return x0 - 10, y0 - 10, x1 + 10, sy - self.card_h / 2 - 12
+
 	def hand_h(self, pid):
 		return self.my_h if pid == self.me else self.back_h
 
