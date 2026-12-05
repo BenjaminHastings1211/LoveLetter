@@ -413,6 +413,42 @@ class Scenes:
 
 	# ------------------------------------------------------------ whole scenes
 
+	def gather(self):
+		"""Before a new round: every card left on the table (discard piles, the set-aside pile, anything still in a
+		hand) runs back to the draw pile, turning face down on the way. The deck count goes up as each lands.
+		Nothing to do, and nothing shown, when the table is already empty (the first round of a game)."""
+		def build():
+			t, L = self.t, self.layout()
+			cards = []        # (key it has now, where it is, size)
+			for pid in t.order():
+				for j, v in enumerate(t.discards.get(pid) or []):
+					cards.append((v, L.disc_xy(pid, j), L.disc_h))
+				hand = t.hands.get(pid) or []
+				for j, key in enumerate(hand):
+					cards.append((key, L.hand_xy(pid, j, len(hand)), L.hand_h(pid)))
+			aside = t.aside
+			for k in range(aside):
+				cards.append(("back", L.stack_top(L.aside_xy(), aside - k), L.disc_h))
+			if not cards:
+				return Wait(0)
+			# they are all in the air now, so take them off the table
+			for pid in list(t.discards):
+				t.discards[pid] = []
+			for pid in list(t.hands):
+				t.hands[pid] = []
+				t.shift[pid].dx = 0.0
+			t.aside = 0
+			base = t.deck
+
+			def landed():
+				t.deck += 1
+			flights = []
+			for i, (key, src, h) in enumerate(cards):
+				dst = L.stack_top(L.deck_xy(), base + i + 1)       # each one lands on top of the last
+				flights.append(Seq(Wait(i * 0.05), self.fly(key, "back", src, dst, h, L.pile_h, landed)))
+			return Seq(Par(*flights), Wait(0.3))
+		return Lazy(build)
+
 	def deal(self, public, hand, me):
 		"""Start of a round: the set-aside pile (1 card, 4 in a 2 player game), one card each, then the first player's draw."""
 		ids = list(public.names)
@@ -424,7 +460,7 @@ class Scenes:
 		for pid in ids:
 			cards.append(self.draw(pid, hand[0].value if (pid == me and hand) else None, "deck"))
 
-		steps = [Call(lambda: (self.release_parked(), self.t.begin_round(public, me, total))),
+		steps = [Call(self.release_parked), self.gather(), Call(lambda: self.t.begin_round(public, me, total)),
 			Par(*[Seq(Wait(i * STAGGER), c) for i, c in enumerate(cards)])]
 		if first is not None:
 			steps += [Wait(PAUSE), self.draw(first, hand[-1].value if (first == me and hand) else None, "deck")]

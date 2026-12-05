@@ -182,6 +182,7 @@ class App:
 		self.bubble_font = tkfont.Font(root=root, family="Helvetica", size=12)
 		self.pending_card = None   # the card lifted but not played yet: click the dotted spot on your pile / top of your mat to play it
 		self.selected_card = None  # a card has been played (to the pile, on this screen only) and its target / guess is being picked
+		self._played_once = False  # has this player played a card yet (the "Play" hint on the spot is for the first time only)
 		self.preview = None        # {"index", "value"} of that card, until the server confirms the move or it is taken back
 		self.history = []          # snapshots of the choices before each step, so a step can be taken back
 		self._asked = ("", [])
@@ -523,10 +524,10 @@ class App:
 				playable = pid == me and bool(self.selectable) and j in self.selectable
 				raised = pid == me and j == self.pending_card
 				lift = 22 if raised else 0
-				img = c.create_image(x, y - lift, image=self.card_img(key, h))
+				img = c.create_image(x, y - lift, image=self.card_img(key, h), tags="hand")
 				items.append(img)
 				if playable or raised:
-					c.create_rectangle(x - w / 2 - 2, y - lift - h / 2 - 2, x + w / 2 + 2, y - lift + h / 2 + 2, outline=ACCENT, width=3)
+					c.create_rectangle(x - w / 2 - 2, y - lift - h / 2 - 2, x + w / 2 + 2, y - lift + h / 2 + 2, outline=ACCENT, width=3, tags="hand")
 					c.tag_bind(img, "<Button-1>", lambda e, j=j: self._card_click(j))
 					c.tag_bind(img, "<Enter>", lambda e: c.configure(cursor="hand2"))
 					c.tag_bind(img, "<Leave>", lambda e: c.configure(cursor=""))
@@ -557,7 +558,8 @@ class App:
 				# a card is picked up: this is where it is played
 				bx, by = L.disc_xy(pid, len(disc))
 				c.create_rectangle(bx - dw / 2, by - dh / 2, bx + dw / 2, by + dh / 2, outline=ACCENT, width=2, dash=(6, 4))
-				c.create_text(bx, by, text="Play", fill=ACCENT, font=("Helvetica", 13, "bold"))
+				if not self._played_once:       # the label only helps until the first card has been played
+					c.create_text(bx, by, text="Play", fill=ACCENT, font=("Helvetica", 13, "bold"))
 			elif not disc:
 				bx, by = L.disc_xy(pid, 0)
 				items.append(c.create_rectangle(bx - dw / 2, by - dh / 2, bx + dw / 2, by + dh / 2, outline="#2f8a60", dash=(4, 4)))
@@ -576,6 +578,9 @@ class App:
 					c.tag_bind(it, "<Button-1>", lambda e, cb=target_cb: cb())
 					c.tag_bind(it, "<Enter>", lambda e: c.configure(cursor="hand2"))
 					c.tag_bind(it, "<Leave>", lambda e: c.configure(cursor=""))
+
+		# cards in hands are on top of everything on the mats, including the discard piles
+		c.tag_raise("hand")
 
 		# the draw deck and the set-aside pile are real stacks, one layer per card
 		dx_, dy_ = L.deck_xy()
@@ -768,6 +773,7 @@ class App:
 
 	def _choose_card(self, index):
 		value = self.view.hand[index].value
+		self._played_once = True
 		self.pending_card = index      # a step back from here leaves this card lifted, not played
 		self._push()
 		self.pending_card = None
