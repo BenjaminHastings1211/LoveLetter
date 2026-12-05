@@ -8,11 +8,15 @@ its own asyncio loop); this file only replaces how events are shown and how move
 
 import argparse
 import asyncio
+import math
 import queue
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import simpledialog, messagebox
+
+from PIL import Image, ImageTk
 
 import protocol as proto
 from client import Client
@@ -29,6 +33,13 @@ ACCENT = "#f2c14e"
 MUTED = "#8b9bb0"
 GOOD = "#6fcf97"
 BAD = "#eb5757"
+TABLE = "#16603f"
+SEAT = "#124d33"
+SEAT_OUT = "#0d2f20"
+
+MEDIA = Path(__file__).parent / "media" / "cards"
+CARD_ASPECT = 178 / 126      # sprite height / width
+SIDEBAR_W = 340
 
 
 # Client whose output goes to the UI instead of stdout.
@@ -126,34 +137,44 @@ class App:
 		self.pending = None      # actions still compatible with the choices made so far
 		self.closing = False
 
+		self.board = None          # (public, hand, pid) of the last state, the table is redrawn from it
+		self.selectable = None     # hand indexes that can be clicked right now
+		self.target_choices = None # pid -> callback while a target is being picked
+		self.img_src = {}
+		self.img_cache = {}
+		self.thumbs = []
+
 		root.title("Love Letter - %s" % name)
 		root.configure(bg=BG)
-		root.geometry("900x700")
-		root.minsize(760, 560)
+		root.geometry("1280x800")
+		root.minsize(1000, 600)
 		root.protocol("WM_DELETE_WINDOW", self.close)
 
-		self.status = tk.Label(root, text="Connecting...", bg=BG, fg=ACCENT, font=("Helvetica", 15, "bold"), anchor="w")
+		# right: status, prompt and log.   left: the table
+		side = tk.Frame(root, bg=BG, width=SIDEBAR_W)
+		side.pack(side="right", fill="y")
+		side.pack_propagate(False)
+		self.canvas = tk.Canvas(root, bg=TABLE, highlightthickness=0)
+		self.canvas.pack(side="left", fill="both", expand=True)
+		self.canvas.bind("<Configure>", lambda e: self.redraw())
+
+		wrap = SIDEBAR_W - 24
+		self.status = tk.Label(side, text="Connecting...", bg=BG, fg=ACCENT, font=("Helvetica", 15, "bold"), anchor="w", justify="left", wraplength=wrap)
 		self.status.pack(fill="x", padx=12, pady=(10, 2))
-		self.info = tk.Label(root, text="", bg=BG, fg=MUTED, anchor="w")
+		self.info = tk.Label(side, text="", bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=wrap)
 		self.info.pack(fill="x", padx=12)
 
-		self.players = tk.Frame(root, bg=BG)
-		self.players.pack(fill="x", padx=12, pady=8)
+		self.prompt = tk.Label(side, text="", bg=BG, fg=FG, anchor="w", justify="left", wraplength=wrap, font=("Helvetica", 12, "bold"))
+		self.prompt.pack(fill="x", padx=12, pady=(10, 0))
+		self.choices = tk.Frame(side, bg=BG)
+		self.choices.pack(fill="x", padx=12, pady=(2, 6))
 
-		self.logbox = tk.Text(root, height=10, bg=PANEL, fg=FG, bd=0, wrap="word", state="disabled", font=("Helvetica", 12))
+		tk.Label(side, text="Log", bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=12)
+		self.logbox = tk.Text(side, bg=PANEL, fg=FG, bd=0, wrap="word", state="disabled", font=("Helvetica", 12))
 		self.logbox.tag_configure("head", foreground=ACCENT, font=("Helvetica", 12, "bold"))
 		self.logbox.tag_configure("bad", foreground=BAD)
 		self.logbox.tag_configure("good", foreground=GOOD)
-		self.logbox.pack(fill="both", expand=True, padx=12, pady=4)
-
-		tk.Label(root, text="Your hand", bg=BG, fg=MUTED, anchor="w").pack(fill="x", padx=12, pady=(8, 0))
-		self.hand_frame = tk.Frame(root, bg=BG)
-		self.hand_frame.pack(fill="x", padx=12, pady=4)
-
-		self.prompt = tk.Label(root, text="", bg=BG, fg=FG, anchor="w", font=("Helvetica", 12, "bold"))
-		self.prompt.pack(fill="x", padx=12)
-		self.choices = tk.Frame(root, bg=BG)
-		self.choices.pack(fill="x", padx=12, pady=(2, 12))
+		self.logbox.pack(fill="both", expand=True, padx=12, pady=(2, 12))
 
 		self.client = GuiClient(name, token, self)
 		threading.Thread(target=self.client.run_forever, args=(host, port), daemon=True).start()
@@ -202,44 +223,135 @@ class App:
 		if public.turn_player_id is not None and self.view is None:
 			who = "your" if public.turn_player_id == pid else "%s's" % public.names[public.turn_player_id]
 			self.status.configure(text="It's %s turn" % who)
+		self.board = (public, hand, pid)
+		self.redraw()
 
-		for w in self.players.winfo_children():
-			w.destroy()
-		for p in public.names:
-			is_turn = public.turn_player_id == p
-			alive = public.alive.get(p, True)
-			box = tk.Frame(self.players, bg=PANEL, highlightthickness=2, highlightbackground=ACCENT if is_turn else PANEL)
-			box.pack(side="left", fill="both", expand=True, padx=4)
+	# ------------------------------------------------------------ table drawing
+
+	def card_img(self, key, height):
+		# key is a card value 1-8 or "back"; scaled copies are cached per height
+		height = int(height)
+		k = (key, height)
+		if k not in self.img_cache:
+			if key not in self.img_src:
+				self.img_src[key] = Image.open(MEDIA / ("%s.jpg" % key)).convert("RGB")
+			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((round(height / CARD_ASPECT), height), Image.LANCZOS))
+		return self.img_cache[k]
+
+	def redraw(self):
+		c = self.canvas
+		c.delete("all")
+		W, H = c.winfo_width(), c.winfo_height()
+		if not self.board or W < 100 or H < 100:
+			return
+		public, hand, me = self.board
+		ids = list(public.names)
+		if me in ids:
+			i = ids.index(me)
+			ids = ids[i:] + ids[:i]      # me first, then turn order clockwise
+		n = len(ids)
+
+		hand_h = max(80, min(260, H * 0.21))     # my cards
+		disc_h = hand_h * 0.72                   # discard stacks
+		back_h = hand_h * 0.62                   # opponents' hands
+
+		# top and bottom seats keep room for their name plates, the rest of the table is spread between them
+		top = back_h / 2 + 46
+		bottom = H - (hand_h / 2 + 46)
+		cx, cy = W / 2, (top + bottom) / 2
+		rx, ry = W * 0.36, (bottom - top) / 2
+		disc_w = disc_h / CARD_ASPECT
+
+		for k, pid in enumerate(ids):
+			ang = math.pi / 2 + 2 * math.pi * k / n
+			sx, sy = cx + rx * math.cos(ang), cy + ry * math.sin(ang)
+			is_me = pid == me
+			alive = public.alive.get(pid, True)
+			items = []
+			x0, y0, x1, y1 = sx, sy, sx, sy
+
+			def grow(bx0, by0, bx1, by1):
+				nonlocal x0, y0, x1, y1
+				x0, y0, x1, y1 = min(x0, bx0), min(y0, by0), max(x1, bx1), max(y1, by1)
+
+			# hand
+			if is_me:
+				cards = [card.value for card in hand] if alive else []
+				h = hand_h
+			else:
+				count = 0 if not alive else (2 if public.turn_player_id == pid else 1)
+				cards = ["back"] * count
+				h = back_h
+			w = h / CARD_ASPECT
+			gap = w * 1.08
+			left = sx - gap * (len(cards) - 1) / 2
+			for j, key in enumerate(cards):
+				x = left + j * gap
+				lift = 0
+				if is_me and self.selectable and j in self.selectable:
+					lift = 12
+				img = c.create_image(x, sy - lift, image=self.card_img(key, h))
+				items.append(img)
+				grow(x - w / 2, sy - lift - h / 2, x + w / 2, sy - lift + h / 2)
+				if lift:
+					c.create_rectangle(x - w / 2 - 2, sy - lift - h / 2 - 2, x + w / 2 + 2, sy - lift + h / 2 + 2, outline=ACCENT, width=3)
+					c.tag_bind(img, "<Button-1>", lambda e, j=j: self._choose_card(j))
+					c.tag_bind(img, "<Enter>", lambda e: c.configure(cursor="hand2"))
+					c.tag_bind(img, "<Leave>", lambda e: c.configure(cursor=""))
+
+			# name plate, on the outer side of the hand
 			tags = []
-			if p == pid:
-				tags.append("you")
 			if not alive:
 				tags.append("OUT")
-			elif public.protected.get(p):
-				tags.append("protected")
-			title = "%s  (%d pts)" % (public.names[p], public.points.get(p, 0))
+			elif public.protected.get(pid):
+				tags.append("PROTECTED")
+			label = "%s%s  (%d pts)" % (public.names[pid], " (you)" if is_me else "", public.points.get(pid, 0))
 			if tags:
-				title += "  [%s]" % ", ".join(tags)
-			tk.Label(box, text=title, bg=PANEL, fg=FG if alive else MUTED, font=("Helvetica", 12, "bold")).pack(anchor="w", padx=8, pady=(6, 0))
-			discards = public.discards_by_player.get(p, [])
-			text = ", ".join(card_to_str(c) for c in discards) or "no discards"
-			tk.Label(box, text=text, bg=PANEL, fg=MUTED, wraplength=200, justify="left").pack(anchor="w", padx=8, pady=(0, 6))
+				label += "\n" + ", ".join(tags)
+			py = sy + h / 2 + 22 if is_me else sy - h / 2 - 22
+			t = c.create_text(sx, py, text=label, fill=FG if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
+			items.append(t)
+			bb = c.bbox(t)
+			grow(*bb)
 
-		# keep the clickable cards while a turn is being answered
-		if self.view is None:
-			self._draw_hand(hand, selectable=None)
-
-	def _draw_hand(self, hand, selectable):
-		# selectable: set of hand indexes that can be clicked, or None for display only
-		for w in self.hand_frame.winfo_children():
-			w.destroy()
-		for i, card in enumerate(hand):
-			text = "(%d) %s" % (card.value, CARD_NAMES[card.value])
-			if selectable and i in selectable:
-				b = tk.Button(self.hand_frame, text=text, width=16, height=3, bg=ACCENT, fg="black", command=lambda i=i: self._choose_card(i))
+			# discards, between the seat and the middle: oldest at the back, each newer card offset on top
+			disc = public.discards_by_player.get(pid, [])
+			dxc, dyc = sx + (cx - sx) * 0.55, sy + (cy - sy) * 0.55
+			if disc:
+				step = min(disc_w * 0.4, disc_w * 3.2 / max(1, len(disc) - 1)) if len(disc) > 1 else 0
+				total = disc_w + step * (len(disc) - 1)
+				dleft = dxc - total / 2 + disc_w / 2
+				for j, v in enumerate(disc):
+					x = dleft + j * step
+					items.append(c.create_image(x, dyc, image=self.card_img(v, disc_h)))
+				grow(dxc - total / 2, dyc - disc_h / 2, dxc + total / 2, dyc + disc_h / 2)
 			else:
-				b = tk.Label(self.hand_frame, text=text, width=16, height=3, bg=PANEL, fg=FG)
-			b.pack(side="left", padx=4)
+				items.append(c.create_rectangle(dxc - disc_w / 2, dyc - disc_h / 2, dxc + disc_w / 2, dyc + disc_h / 2, outline="#2f8a60", dash=(4, 4)))
+				grow(dxc - disc_w / 2, dyc - disc_h / 2, dxc + disc_w / 2, dyc + disc_h / 2)
+
+			# seat backdrop, behind everything; ring on the player whose turn it is
+			is_turn = public.turn_player_id == pid
+			target_cb = self.target_choices.get(pid) if self.target_choices else None
+			outline, width = (ACCENT, 3) if is_turn else (SEAT, 1)
+			if target_cb:
+				outline, width = GOOD, 4
+			pad = 10
+			bg = c.create_rectangle(x0 - pad, y0 - pad, x1 + pad, y1 + pad, fill=SEAT if alive else SEAT_OUT, outline=outline, width=width)
+			c.tag_lower(bg)
+			if target_cb:
+				for it in items + [bg]:
+					c.tag_bind(it, "<Button-1>", lambda e, cb=target_cb: cb())
+					c.tag_bind(it, "<Enter>", lambda e: c.configure(cursor="hand2"))
+					c.tag_bind(it, "<Leave>", lambda e: c.configure(cursor=""))
+
+		# middle: draw pile
+		pile_h = disc_h * 0.75
+		c.create_image(cx, cy, image=self.card_img("back", pile_h))
+		c.create_text(cx, cy + pile_h / 2 + 14, text="Deck: %d" % public.cards_remaining, fill=FG, font=("Helvetica", 12, "bold"))
+
+		# corner: the card set aside at the start of the round (face down)
+		c.create_image(16 + disc_w / 2, 16 + disc_h / 2, image=self.card_img("back", disc_h))
+		c.create_text(16 + disc_w / 2, 16 + disc_h + 12, text="Burned", fill=FG, font=("Helvetica", 11))
 
 	def end_round(self, text, game_over):
 		self.clear_turn()
@@ -269,52 +381,71 @@ class App:
 		self.view = view
 		self.pending = list(view.legal_actions)
 		self.turn_deadline = time.monotonic() + timeout
-		card_indexes = {a.card_index for a in self.pending}
-		self._draw_hand(view.hand, selectable=card_indexes)
+		self.selectable = {a.card_index for a in self.pending}
+		self.target_choices = None
+		self.redraw()
 		self._ask("Click a card to play", [])
 
 	def clear_turn(self):
 		self.view = None
 		self.pending = None
 		self.turn_deadline = None
+		self.selectable = None
+		self.target_choices = None
 		self.prompt.configure(text="")
 		for w in self.choices.winfo_children():
 			w.destroy()
+		self.redraw()
 
 	def _tick(self):
 		if self.turn_deadline is not None:
 			self.status.configure(text="Your turn!  (%ds)" % max(0, int(self.turn_deadline - time.monotonic())))
 
 	def _ask(self, text, options):
-		# options: list of (label, callback)
+		# options: list of (label, callback, card value or None), shown as a grid of buttons
 		self.prompt.configure(text=text)
 		for w in self.choices.winfo_children():
 			w.destroy()
-		for label, cb in options:
-			tk.Button(self.choices, text=label, command=cb, padx=10, pady=4).pack(side="left", padx=4)
+		self.thumbs = []
+		for i, (label, cb, card) in enumerate(options):
+			kw = {}
+			if card is not None:
+				img = self.card_img(card, 110)
+				self.thumbs.append(img)
+				kw = {"image": img, "text": label, "compound": "top", "fg": FG}
+			else:
+				kw = {"text": label, "fg": "black", "bg": ACCENT, "padx": 10, "pady": 4}
+			# a Label, not a Button: Tk buttons draw their own (white on macOS) box around the image
+			b = tk.Label(self.choices, cursor="hand2", **{"bg": BG, "bd": 0, "highlightthickness": 0, **kw})
+			b.bind("<Button-1>", lambda e, cb=cb: cb())
+			b.grid(row=i // 3, column=i % 3, padx=3, pady=3)
 
 	# Same narrowing as HumanLogic.prompt_action: card, then target, then guess.
 	def _choose_card(self, index):
 		self.pending = [a for a in self.pending if a.card_index == index]
-		self._draw_hand(self.view.hand, selectable=None)
+		self.selectable = None
 		names = self.view.public.names
 		targets = sorted({a.target for a in self.pending if a.target is not None})
 		if not targets:
+			self.redraw()
 			if self.view.hand[index].value in (1, 2, 3, 5, 6):
 				self.log("Nobody to target, the card has no effect")
 			return self._submit(self.pending[0])
 		card = CARD_NAMES[self.view.hand[index].value]
-		self._ask("Select a player to target with %s" % card,
-			[(names[t], lambda t=t: self._choose_target(t)) for t in targets])
+		self.target_choices = {t: (lambda t=t: self._choose_target(t)) for t in targets}
+		self.redraw()
+		self._ask("Click a player to target with %s" % card, [])
 
 	def _choose_target(self, target):
 		self.pending = [a for a in self.pending if a.target == target]
+		self.target_choices = None
+		self.redraw()
 		guesses = sorted({a.guess for a in self.pending if a.guess is not None})
 		if not guesses:
 			return self._submit(self.pending[0])
 		name = self.view.public.names[target]
 		self._ask("Guess %s's hand" % name,
-			[("%d %s" % (g, CARD_NAMES[g]), lambda g=g: self._choose_guess(g)) for g in guesses])
+			[("%d %s" % (g, CARD_NAMES[g]), lambda g=g: self._choose_guess(g), g) for g in guesses])
 
 	def _choose_guess(self, guess):
 		self._submit(next(a for a in self.pending if a.guess == guess))
