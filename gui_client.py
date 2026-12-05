@@ -105,8 +105,9 @@ class GuiClient(Client):
 
 		elif kind == "round_over":
 			self._update(msg)
-			text = describe_round_result(proto.result_from_dict(msg["result"]), self.public.names)
-			self.ui.post(self.ui.show_board, self.public, self.hand, self.pid)
+			result = proto.result_from_dict(msg["result"])
+			text = describe_round_result(result, self.public.names)
+			self.ui.post(self.ui.showdown, self.public, self.hand, self.pid, result)
 			self.ui.post(self.ui.end_round, text, msg["game_over"])
 
 		elif kind == "timeout":
@@ -321,6 +322,12 @@ class App:
 		if event.pid not in self.table.hands:    # joined mid game, nothing on the table to animate from
 			return self.show_board(public, hand, pid)
 		self.animator.run(self.scenes.play(event, public, hand, pid))
+
+	def showdown(self, public, hand, pid, result):
+		# the deck ran out and the hands are compared (no showdown if only one player was left standing)
+		if not result.showdown or not set(result.showdown) <= set(self.table.hands):
+			return self.show_board(public, hand, pid)
+		self.animator.run(self.scenes.showdown(result, public, hand, pid))
 
 	def play_rejected(self, error):
 		self.log("! %s" % error, "bad")

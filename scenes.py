@@ -218,6 +218,71 @@ class Scenes:
 			return Seq(*steps)
 		return Lazy(build)
 
+	def showdown(self, result, public, hand, me):
+		"""The deck is out and the hands are compared. In seat order each card grows over its owner's seat and
+		turns face up, then the losing cards go to their piles, the winner's card hangs a bit longer, moves to
+		the middle to show who won, and finally goes to its pile too."""
+		shown = result.showdown
+		winners = set(result.winners)
+
+		def build():
+			t, L = self.t, self.layout()
+			order = [p for p in t.order() if p in shown]
+			cards = {}
+			big_h = L.disc_h * 1.5
+
+			def spot(pid):
+				sx, sy = L.seat[pid]
+				return sx + (L.cx - sx) * 0.3, sy + (L.cy - sy) * 0.3
+
+			def reveal(pid):
+				def b():
+					hand_ = t.hands.get(pid) or []
+					key = hand_.pop() if hand_ else "back"
+					t.shift[pid].dx = 0.0
+					x, y = L.hand_xy(pid, 0, 1)
+					s = Sprite(key, x, y, L.hand_h(pid))
+					cards[pid] = s
+					self.sprites.append(s)
+					return self.move(s, shown[pid], spot(pid), big_h, 0.7)
+				return Lazy(b)
+
+			def to_pile(pid):
+				def b():
+					s = cards[pid]
+
+					def land():
+						self.sprites.remove(s)
+						t.discards[pid].append(shown[pid])
+					return Seq(self.move(s, shown[pid], L.disc_xy(pid, len(t.discards[pid])), L.disc_h), Call(land))
+				return Lazy(b)
+
+			win = [p for p in order if p in winners]
+			lose = [p for p in order if p not in winners]
+			gap = big_h / CARD_ASPECT * 1.3
+
+			def to_middle(i, pid):
+				return Lazy(lambda: self.move(cards[pid], shown[pid], (L.cx + (i - (len(win) - 1) / 2) * gap, L.cy), big_h * 1.2, 0.8))
+
+			steps = []
+			for p in order:
+				steps += [reveal(p), Wait(0.55)]
+			steps.append(Wait(0.6))
+			if lose:
+				steps.append(Par(*[to_pile(p) for p in lose]))
+			if win:
+				steps += [Wait(0.9), Par(*[to_middle(i, p) for i, p in enumerate(win)]), Wait(1.5), Par(*[to_pile(p) for p in win])]
+
+			def finish():
+				self.on_commit(public, hand, me)
+				# the real state has no record of the compared cards, keep them on the piles until the next round
+				for pid, value in shown.items():
+					t.discards[pid].append(value)
+					t.hands[pid] = []
+			steps.append(Call(finish))
+			return Seq(*steps)
+		return Lazy(build)
+
 	def to_aside(self):
 		"""A face down card from the deck onto the set-aside pile (burned card, or one of the removed cards)."""
 		def build():
