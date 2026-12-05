@@ -35,8 +35,11 @@ BOT_DELAY = 1.0                # pause before a bot moves so humans can follow a
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
 MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
-MAX_NAME_LENGTH = 50
+MAX_NAME_LENGTH = 20
 MAX_CHAT_LENGTH = 200
+MIN_POINTS, MAX_POINTS = 4, 50   # what the host may set the winning score to with /points
+PACES = ("fast", "normal", "slow")   # how quickly the clients play their animations, the host picks with /pace
+
 
 # one per player, handed out in this order, so the first players always look the same
 PALETTE = ["#ff6b6b", "#4dabf7", "#51cf66", "#fcc419", "#cc5de8", "#ff922b", "#22b8cf", "#f783ac"]
@@ -105,10 +108,6 @@ class ColorFormatter(logging.Formatter):
 def ansi(text, color):
 	r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
 	return "\x1b[38;2;%d;%d;%dm%s\x1b[0m" % (r, g, b, text)
-
-
-MIN_POINTS, MAX_POINTS = 4, 20   # what the host may set the winning score to with /points
-PACES = ("fast", "normal", "slow")   # how quickly the clients play their animations, the host picks with /pace
 
 
 class Server:
