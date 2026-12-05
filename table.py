@@ -26,7 +26,6 @@ class Table:
 		self.colors = {}       # pid -> "#rrggbb"
 		self.alive = {}
 		self.protected = {}
-		self.points = {}       # what the server says
 		self.shown_points = {} # what the scoreboard shows: moves up when a "+1" lands on it, not before
 		self.flash = {}        # pid -> Num, 1 when that player's score has just gone up, fades to 0
 		self.turn = None
@@ -45,7 +44,6 @@ class Table:
 		self.colors = dict(public.colors)
 		self.alive = dict(public.alive)
 		self.protected = dict(public.protected)
-		self.points = dict(public.points)
 		self.shown_points = dict(public.points)
 		self.flash = {p: Num() for p in public.names}
 		self.turn = public.turn_player_id
@@ -62,7 +60,6 @@ class Table:
 		self.colors = {n: (colors or {}).get(n) for n in players}      # the lobby message gives colours by name
 		self.alive = {n: True for n in players}
 		self.protected = {n: False for n in players}
-		self.points = {n: 0 for n in players}
 		self.shown_points = {n: 0 for n in players}
 		self.flash = {n: Num() for n in players}
 		self.deck = deck_total
@@ -129,12 +126,11 @@ class Layout:
 		if n > 2:
 			card_h = min(card_h, min((table_w / 2 - 54) / 3.44, (table_w / 2 - 124) / 2.36) * CARD_ASPECT)
 		self.card_h = max(50, min(220, card_h))
-		self.my_h = self.disc_h = self.back_h = self.pile_h = self.card_h
 		self.disc_w = self.card_w = self.card_h / CARD_ASPECT
 
 		# top and bottom seats keep room for their name plates, the rest of the table is spread between them
-		top = self.back_h / 2 + 64
-		bottom = H - (self.my_h / 2 + 64)
+		top = self.card_h / 2 + 64
+		bottom = H - (self.card_h / 2 + 64)
 		self.cx, self.cy = table_w / 2, (top + bottom) / 2
 		rx, ry = table_w * 0.38, (bottom - top) / 2
 		# The seats form a square (2 x 2), filled clockwise: you bottom left, the 1st other player above you,
@@ -161,7 +157,7 @@ class Layout:
 		return x0 - 10, y0 - 10, x1 + 10, sy - self.card_h / 2 - 12
 
 	def hand_h(self, pid):
-		return self.my_h if pid == self.me else self.back_h
+		return self.card_h if pid == self.me else self.card_h
 
 	def hand_xy(self, pid, idx, count):
 		sx, sy = self.seat[pid]
@@ -227,10 +223,10 @@ class Layout:
 		return base[0] - off, base[1] - off
 
 	def deck_xy(self):
-		return self.W - 16 - max(self.disc_w, self.pile_h / CARD_ASPECT) / 2, self.cy
+		return self.W - 16 - max(self.disc_w, self.card_h / CARD_ASPECT) / 2, self.cy
 
 	def aside_xy(self):
-		return self.W - 16 - max(self.disc_w, self.pile_h / CARD_ASPECT) / 2, 16 + self.disc_h / 2
+		return self.W - 16 - max(self.disc_w, self.card_h / CARD_ASPECT) / 2, 16 + self.card_h / 2
 
 
 class Sprite:

@@ -8,13 +8,12 @@ its own asyncio loop); this file only replaces how events are shown and how move
 
 import argparse
 import asyncio
-import math
+from collections import namedtuple
 import queue
 import re
 import threading
 import time
 import tkinter as tk
-from pathlib import Path
 from tkinter import simpledialog, messagebox
 from tkinter import font as tkfont
 
@@ -28,7 +27,11 @@ from scenes import Scenes
 from table import Table, Layout, TextSprite, CARD_ASPECT
 from Deck import CARD_NAMES, CARD_DISTRIBUTION, card_name, set_pack, card_image_path
 from HumanLogic import describe_event
-from TerminalRender import describe_round_result, card_to_str
+from cardrules import TARGETED, PRIEST
+from TerminalRender import describe_round_result
+
+# what the screen needs to be back at an earlier step of picking a move (Esc / right click)
+Step = namedtuple("Step", "pending selectable pending_card selected_card target_choices asked")
 
 # animation speed per pace the host can pick (1.0 = the speed the animations are written at)
 PACE_SPEED = {"fast": 1.8, "normal": 1.0, "slow": 0.6}
@@ -396,7 +399,7 @@ class App:
 					t.hands[pid].insert(min(pv["index"], len(t.hands[pid])), pv["value"])
 		# a Priest played on me: the server only tells the player who played it what the card was, but it is
 		# my own card, so I can say what they saw (the table still has my hand from before this event)
-		if event.card_value == 2 and event.target_pid == pid and event.revealed_value is None and self.table.hands.get(pid):
+		if event.card_value == PRIEST and event.target_pid == pid and event.revealed_value is None and self.table.hands.get(pid):
 			seen = self.table.hands[pid][0]
 			if seen != "back":
 				text += " and saw %s" % card_name(seen)
@@ -549,7 +552,7 @@ class App:
 
 			# discards: oldest at the back, each newer card offset on top
 			disc = t.discards.get(pid, [])
-			dh, dw = L.disc_h, L.disc_w
+			dh, dw = L.card_h, L.disc_w
 			if disc:
 				for j, v in enumerate(disc):
 					bx, by = L.disc_xy(pid, j)
@@ -585,16 +588,16 @@ class App:
 		# the draw deck and the set-aside pile are real stacks, one layer per card
 		dx_, dy_ = L.deck_xy()
 		if t.deck > 0:
-			self._draw_stack(L, dx_, dy_, t.deck, L.pile_h)
+			self._draw_stack(L, dx_, dy_, t.deck, L.card_h)
 		else:
-			c.create_rectangle(dx_ - L.card_w / 2, dy_ - L.pile_h / 2, dx_ + L.card_w / 2, dy_ + L.pile_h / 2, outline="#2f8a60", dash=(4, 4))
-		c.create_text(dx_, dy_ + L.pile_h / 2 + 14, text="Deck: %d" % t.deck, fill=FG, font=("Helvetica", 12, "bold"))
+			c.create_rectangle(dx_ - L.card_w / 2, dy_ - L.card_h / 2, dx_ + L.card_w / 2, dy_ + L.card_h / 2, outline="#2f8a60", dash=(4, 4))
+		c.create_text(dx_, dy_ + L.card_h / 2 + 14, text="Deck: %d" % t.deck, fill=FG, font=("Helvetica", 12, "bold"))
 
 		# corner: the face down pile set aside at the start of the round, only ever the top card is taken
 		ax, ay = L.aside_xy()
 		if t.aside:
-			self._draw_stack(L, ax, ay, t.aside, L.disc_h)
-			c.create_text(ax, ay + L.disc_h / 2 + 12, text="Set aside: %d" % t.aside, fill=FG, font=("Helvetica", 11))
+			self._draw_stack(L, ax, ay, t.aside, L.card_h)
+			c.create_text(ax, ay + L.card_h / 2 + 12, text="Set aside: %d" % t.aside, fill=FG, font=("Helvetica", 11))
 
 		self._draw_board(L)
 
@@ -710,7 +713,7 @@ class App:
 
 	def _push(self):
 		# what the screen needs to show to be back at this step
-		self.history.append((self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices, self._asked))
+		self.history.append(Step(self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices, self._asked))
 
 	# Take back the last step (Esc or right click). Nothing has been sent to the server yet at this point, the
 	# move is only sent once the last choice is made, so this is only a change on this screen: a card that
@@ -725,7 +728,7 @@ class App:
 				self._ask(self._pick_prompt(), [])
 			return
 		state = self.history.pop()
-		if state[3] is None and self.preview:        # back at choosing a card: the played card returns to the hand first
+		if state.selected_card is None and self.preview:        # back at choosing a card: the played card returns to the hand first
 			self.selectable = None
 			self.target_choices = None
 			self._ask("", [])
@@ -736,10 +739,10 @@ class App:
 			self._restore(state)
 
 	def _restore(self, state):
-		self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices, asked = state
+		self.pending, self.selectable, self.pending_card, self.selected_card, self.target_choices = state[:5]
 		self._refresh_hover()
 		self.redraw()
-		self._ask(*asked)
+		self._ask(*state.asked)
 
 	def _return_preview(self):
 		pv, self.preview = self.preview, None
@@ -786,7 +789,7 @@ class App:
 		def proceed():
 			# the card is on the pile now, carry on with whatever it needs
 			if not targets:
-				if value in (1, 2, 3, 5, 6):
+				if value in TARGETED:
 					self.log("Nobody to target, the card has no effect")
 				return self._submit(self.pending[0])
 			self.target_choices = {t: (lambda t=t: self._choose_target(t)) for t in targets}

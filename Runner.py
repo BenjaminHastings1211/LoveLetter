@@ -2,7 +2,7 @@ import logging
 import os
 
 from GameController import (
-	GameController, HUMAN, AGENT, PLAYING, GAME_OVER, IllegalAction,
+	GameController, HUMAN, PLAYING, GAME_OVER,
 )
 from TerminalRender import print_board, describe_round_result
 

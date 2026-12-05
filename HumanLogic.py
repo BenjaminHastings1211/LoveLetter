@@ -1,5 +1,6 @@
 from Player import Player
 from Deck import card_name
+from cardrules import TARGETED
 
 def parse_input(options):
 	for i, option in enumerate(options):
@@ -27,7 +28,7 @@ def prompt_action(view):
 
 	targets = sorted({a.target for a in actions if a.target is not None})
 	if not targets:
-		if view.hand[card_index].value in (1, 2, 3, 5, 6):
+		if view.hand[card_index].value in TARGETED:
 			print("Nobody to target, the card has no effect")
 		return actions[0]
 

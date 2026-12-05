@@ -92,7 +92,7 @@ class Scenes:
 				shift.dx = 0.0
 			hand.pop(idx)
 			dst = L.disc_xy(pid, len(t.discards[pid]))
-			return Par(self.fly(key_from, value, src, dst, L.hand_h(pid), L.disc_h, lambda: t.discards[pid].append(value)), slide)
+			return Par(self.fly(key_from, value, src, dst, L.hand_h(pid), L.card_h, lambda: t.discards[pid].append(value)), slide)
 		return Lazy(build)
 
 	def to_hand(self, pid, value, index):
@@ -117,7 +117,7 @@ class Scenes:
 			def land():
 				hand.insert(idx, value)
 				shift.dx = 0.0
-			return Par(slide, self.fly(value, value, src, dst, L.disc_h, L.hand_h(pid), land))    # slide first: land() resets the offset, it must run last
+			return Par(slide, self.fly(value, value, src, dst, L.card_h, L.hand_h(pid), land))    # slide first: land() resets the offset, it must run last
 		return Lazy(build)
 
 	def draw(self, pid, face=None, source=None):
@@ -130,10 +130,10 @@ class Scenes:
 			src_kind = source or ("deck" if t.deck > 0 else "aside")
 			# the card leaves from the top of its stack, which then gets one card shorter
 			if src_kind == "deck":
-				src, h_from = L.stack_top(L.deck_xy(), t.deck), L.pile_h
+				src, h_from = L.stack_top(L.deck_xy(), t.deck), L.card_h
 				t.deck = max(0, t.deck - 1)
 			else:
-				src, h_from = L.stack_top(L.aside_xy(), t.aside), L.disc_h
+				src, h_from = L.stack_top(L.aside_xy(), t.aside), L.card_h
 				t.aside = max(0, t.aside - 1)
 				t.aside_used += 1
 			key_to = face if (pid == t.me and face is not None) else "back"
@@ -236,7 +236,7 @@ class Scenes:
 					def land():
 						self.sprites.remove(s)
 						t.discards[pid].append(face)
-					return Seq(self.move(s, face, L.disc_xy(pid, len(t.discards[pid])), L.disc_h), Call(land))
+					return Seq(self.move(s, face, L.disc_xy(pid, len(t.discards[pid])), L.card_h), Call(land))
 				return Lazy(b)
 
 			def to_middle(i, pid):
@@ -312,9 +312,9 @@ class Scenes:
 			x, y = L.hand_xy(target, 0, 1)
 			s = Sprite(key, x, y, L.hand_h(target))
 			mid = (L.cx, L.cy)
-			big_h = L.disc_h * 1.15 * 1.3
+			big_h = L.card_h * 1.15 * 1.3
 			steps = [Call(lambda: self.sprites.append(s)),
-				self.move(s, key, mid, L.disc_h * 1.15),
+				self.move(s, key, mid, L.card_h * 1.15),
 				Wait(0.15),
 				Tween(s, {"h": big_h}, 0.35, ease_out)]
 			if ev.revealed_value is not None:
@@ -408,7 +408,7 @@ class Scenes:
 			def land():
 				t.aside += 1
 				t.aside_incoming -= 1
-			return self.fly("back", "back", src, dst, L.pile_h, L.disc_h, land)
+			return self.fly("back", "back", src, dst, L.card_h, L.card_h, land)
 		return Lazy(build)
 
 	# ------------------------------------------------------------ whole scenes
@@ -422,13 +422,13 @@ class Scenes:
 			cards = []        # (key it has now, where it is, size)
 			for pid in t.order():
 				for j, v in enumerate(t.discards.get(pid) or []):
-					cards.append((v, L.disc_xy(pid, j), L.disc_h))
+					cards.append((v, L.disc_xy(pid, j), L.card_h))
 				hand = t.hands.get(pid) or []
 				for j, key in enumerate(hand):
 					cards.append((key, L.hand_xy(pid, j, len(hand)), L.hand_h(pid)))
 			aside = t.aside
 			for k in range(aside):
-				cards.append(("back", L.stack_top(L.aside_xy(), aside - k), L.disc_h))
+				cards.append(("back", L.stack_top(L.aside_xy(), aside - k), L.card_h))
 			if not cards:
 				return Wait(0)
 			# they are all in the air now, so take them off the table
@@ -445,7 +445,7 @@ class Scenes:
 			flights = []
 			for i, (key, src, h) in enumerate(cards):
 				dst = L.stack_top(L.deck_xy(), base + i + 1)       # each one lands on top of the last
-				flights.append(Seq(Wait(i * 0.05), self.fly(key, "back", src, dst, h, L.pile_h, landed)))
+				flights.append(Seq(Wait(i * 0.05), self.fly(key, "back", src, dst, h, L.card_h, landed)))
 			return Seq(Par(*flights), Wait(0.3))
 		return Lazy(build)
 
