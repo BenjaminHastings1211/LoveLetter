@@ -648,7 +648,7 @@ class App:
 		if t.deck > 0:
 			self._draw_stack(L, dx_, dy_, t.deck, L.card_h, "deck")
 		else:
-			c.create_rectangle(dx_ - L.card_w / 2, dy_ - L.card_h / 2, dx_ + L.card_w / 2, dy_ + L.card_h / 2, outline="#2f8a60", dash=(4, 4))
+			c.create_rectangle(dx_ - L.card_w / 2, dy_ - L.card_h / 2, dx_ + L.card_w / 2, dy_ + L.card_h / 2, outline="#2f8a60", dash=(4, 4), fill=TABLE, tags="deck")   # filled, or only the dashed line could be clicked
 		c.create_text(dx_, dy_ + L.card_h / 2 + 14, text="Deck: %d" % t.deck, fill=FG, font=("Helvetica", 12, "bold"))
 
 		self._draw_deal_button(L, t, dx_, dy_)
