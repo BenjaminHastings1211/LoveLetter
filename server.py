@@ -18,12 +18,12 @@ import secrets
 import sys
 
 import protocol as proto
+from Deck import load_pack, DEFAULT_PACK
 from GameController import (
 	GameController, GameError, HUMAN, AGENT, LOBBY, PLAYING, ROUND_OVER, GAME_OVER, MAX_PLAYERS,
 )
 from TerminalRender import describe_round_result
 from HumanLogic import describe_event
-from Deck import CARD_NAMES
 
 log = logging.getLogger("server")
 
@@ -86,7 +86,9 @@ def default_action(view):
 
 
 class Server:
-	def __init__(self, point_threshold=7):
+	def __init__(self, point_threshold=7, pack=None):
+		if pack is not None:
+			load_pack(pack)
 		self.game = GameController(point_threshold)
 		self.sessions = {}    # pid -> Session
 		self.by_token = {}    # token -> Session
@@ -184,7 +186,7 @@ class Server:
 			if session.conn is not None:
 				session.conn.close()
 			session.conn = conn
-			conn.reply(req_id, pid=session.pid, token=session.token, name=session.name, rejoined=True)
+			conn.reply(req_id, pid=session.pid, token=session.token, name=session.name, rejoined=True, pack=proto.pack_to_dict())
 			log.info("%s reconnected", session.name)
 			self._send_state(session)
 			return session
@@ -206,7 +208,7 @@ class Server:
 		self.sessions[player.id] = session
 		self.by_token[session.token] = session
 
-		conn.reply(req_id, pid=session.pid, token=session.token, name=name, rejoined=False)
+		conn.reply(req_id, pid=session.pid, token=session.token, name=name, rejoined=False, pack=proto.pack_to_dict())
 		log.info("%s joined", name)
 		self._broadcast_lobby()
 		return session
@@ -239,6 +241,7 @@ class Server:
 		game = self.game
 		msg = {
 			"type": "state",
+			"pack": proto.pack_to_dict(),
 			"phase": PHASE[game.state],
 			"pid": session.pid,
 			"players": [game.players_map[pid].name for pid in game.players],
@@ -264,13 +267,13 @@ class Server:
 		names = game.public_state.names
 		log.info("Round started with %s (deck: %d cards)", ", ".join(names[pid] for pid in game.players), len(game.deck))
 		for pid in game.players:
-			log.info("%s was dealt %s", names[pid], CARD_NAMES[game.players_map[pid].hand[0].value])
+			log.info("%s was dealt %s", names[pid], game.players_map[pid].hand[0].name)
 
 	def _log_turn(self):
 		game = self.game
 		pid = game.current_pid
 		player = game.players_map[pid]
-		hand = [CARD_NAMES[c.value] for c in player.hand]
+		hand = [c.name for c in player.hand]
 		log.info("%s's turn: drew %s (hand: %s, deck: %d cards left)", player.name, hand[-1], ", ".join(hand), len(game.deck))
 
 	# called after every successful game.play()
@@ -464,10 +467,11 @@ if __name__ == '__main__':
 	parser.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept connections from other machines")
 	parser.add_argument("--port", type=int, default=9000)
 	parser.add_argument("--points", type=int, default=7)
+	parser.add_argument("--pack", default=DEFAULT_PACK, help="card pack folder under media/packs")
 	args = parser.parse_args()
 
 	logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 	try:
-		asyncio.run(Server(args.points).run(args.host, args.port))
+		asyncio.run(Server(args.points, args.pack).run(args.host, args.port))
 	except KeyboardInterrupt:
 		pass

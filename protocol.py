@@ -11,21 +11,21 @@ server -> client:
 	{"reply_to":1, "ok":true, ...}                       # answer to a command
 	{"reply_to":2, "ok":false, "error":"..."}
 	{"type":"lobby", "players":[...], "seq":n}           # pushed messages carry a per-connection "seq"
-	{"type":"state", "phase":..., "public":..., "hand":[...]}   # full sync (join / reconnect / sync)
+	{"type":"state", "pack":{...}, "phase":..., "public":..., "hand":[...]}   # full sync (join / reconnect / sync)
 	{"type":"round_start", "public":..., "hand":[...]}
 	{"type":"turn", "hand":[...], "public":..., "legal_actions":[...], "timeout":s}
 	{"type":"event", "event":{...redacted...}, "public":..., "hand":[...]}
 	{"type":"round_over", "result":{...}, "public":..., "game_over":bool}
 	{"type":"timeout"}                                   # you ran out of time, a move was played for you
 
-Hands are lists of card values. Every message is built per recipient, so nothing
+Hands are lists of {value, name} cards; the server also sends the card_names table. Every message is built per recipient, so nothing
 in it is hidden information for that recipient.
 """
 
 import json
 from dataclasses import asdict
 
-from Deck import Card, CARD_NAMES
+from Deck import Card, pack_to_dict as deck_pack_to_dict
 from GameController import Action, Event, PlayerView, PublicGameState, RoundResult
 
 MAX_LINE = 1 << 16
@@ -81,12 +81,18 @@ def action_from_dict(d):
 
 # ---------------------------------------------------------------- cards / hands
 
+# cards travel as {"value": n, "name": s}. Events, discards and results only
+# carry values, so the full table is sent as "pack" on join / sync.
 def hand_to_list(hand):
-	return [card.value for card in hand]
+	return [{"value": card.value, "name": card.name} for card in hand]
 
 
-def hand_from_list(values):
-	return tuple(Card(v, CARD_NAMES[v]) for v in values)
+def hand_from_list(cards):
+	return tuple(Card(c["value"], c["name"]) for c in cards)
+
+
+def pack_to_dict():
+	return deck_pack_to_dict()
 
 
 # ---------------------------------------------------------------- public state

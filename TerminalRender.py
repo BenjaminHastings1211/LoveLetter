@@ -1,11 +1,11 @@
 from typing import Dict, List, Optional, Sequence
-from Deck import CARD_NAMES
+from Deck import card_name
 
 
 def card_to_str(card_type) -> str:
     # card_type can be int/enum/str; adapt as needed
     if isinstance(card_type, int):
-        return CARD_NAMES.get(card_type, f"Card{card_type}")
+        return card_name(card_type)
     return str(card_type)
 
 def fmt_discards(discards: Sequence) -> str:

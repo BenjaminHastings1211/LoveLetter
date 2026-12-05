@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import math
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -23,7 +24,7 @@ from anim import Animator
 from client import Client
 from scenes import Scenes
 from table import Table, Layout, CARD_ASPECT
-from Deck import CARD_NAMES
+from Deck import CARD_NAMES, card_name, set_pack, card_image_path
 from HumanLogic import describe_event
 from TerminalRender import describe_round_result, card_to_str
 
@@ -36,11 +37,11 @@ ACCENT = "#f2c14e"
 MUTED = "#8b9bb0"
 GOOD = "#6fcf97"
 BAD = "#eb5757"
+CARD_FG = "#5bc0eb"   # card names in the log
 TABLE = "#16603f"
 SEAT = "#124d33"
 SEAT_OUT = "#0d2f20"
 
-MEDIA = Path(__file__).parent / "media" / "cards"
 SIDEBAR_W = 340
 
 
@@ -54,6 +55,9 @@ class GuiClient(Client):
 		self.loop = None
 
 	def _handle(self, msg):
+		if "pack" in msg:
+			set_pack(msg["pack"])
+
 		if "reply_to" in msg:
 			return self._handle_reply(msg)
 
@@ -181,6 +185,7 @@ class App:
 		self.logbox.tag_configure("head", foreground=ACCENT, font=("Helvetica", 12, "bold"))
 		self.logbox.tag_configure("bad", foreground=BAD)
 		self.logbox.tag_configure("good", foreground=GOOD)
+		self.logbox.tag_configure("card", foreground=CARD_FG, font=("Helvetica", 12, "bold"))
 		self.logbox.pack(fill="both", expand=True, padx=12, pady=(2, 12))
 
 		self.client = GuiClient(name, token, self)
@@ -216,7 +221,18 @@ class App:
 
 	def log(self, text, tag=None):
 		self.logbox.configure(state="normal")
-		self.logbox.insert("end", text + "\n", tag or ())
+		base = (tag,) if tag else ()
+		# card names from the server's pack get their own colour and weight
+		names = sorted(CARD_NAMES.values(), key=len, reverse=True)
+		if names:
+			pattern = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(n) for n in names))
+			pos = 0
+			for m in pattern.finditer(text):
+				self.logbox.insert("end", text[pos:m.start()], base)
+				self.logbox.insert("end", m.group(), base + ("card",))
+				pos = m.end()
+			text = text[pos:]
+		self.logbox.insert("end", text + "\n", base)
 		self.logbox.see("end")
 		self.logbox.configure(state="disabled")
 
@@ -266,7 +282,7 @@ class App:
 		k = (key, height, width)
 		if k not in self.img_cache:
 			if key not in self.img_src:
-				self.img_src[key] = Image.open(MEDIA / ("%s.jpg" % key)).convert("RGB")
+				self.img_src[key] = Image.open(card_image_path(key)).convert("RGB")
 			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
 		return self.img_cache[k]
 
@@ -453,7 +469,7 @@ class App:
 			if self.view.hand[index].value in (1, 2, 3, 5, 6):
 				self.log("Nobody to target, the card has no effect")
 			return self._submit(self.pending[0])
-		card = CARD_NAMES[self.view.hand[index].value]
+		card = card_name(self.view.hand[index].value)
 		self.target_choices = {t: (lambda t=t: self._choose_target(t)) for t in targets}
 		self.redraw()
 		self._ask("Click a player to target with %s" % card, [])
@@ -467,7 +483,7 @@ class App:
 			return self._submit(self.pending[0])
 		name = self.view.public.names[target]
 		self._ask("Guess %s's hand" % name,
-			[("%d %s" % (g, CARD_NAMES[g]), lambda g=g: self._choose_guess(g), g) for g in guesses])
+			[("%d %s" % (g, card_name(g)), lambda g=g: self._choose_guess(g), g) for g in guesses])
 
 	def _choose_guess(self, guess):
 		self._submit(next(a for a in self.pending if a.guess == guess))

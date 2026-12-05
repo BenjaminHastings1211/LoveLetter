@@ -11,6 +11,7 @@ import sys
 import threading
 
 import protocol as proto
+from Deck import set_pack
 from HumanLogic import prompt_action, describe_event
 from TerminalRender import print_board, describe_round_result
 
@@ -69,6 +70,9 @@ class Client:
 				return
 
 	def _handle(self, msg):
+		if "pack" in msg:
+			set_pack(msg["pack"])
+
 		if "reply_to" in msg:
 			return self._handle_reply(msg)
 

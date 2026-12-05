@@ -1,4 +1,6 @@
+import json
 import random
+from pathlib import Path
 from dataclasses import dataclass, field
 
 
@@ -37,20 +39,68 @@ class Deck:
 		return len(self._cards)
 
 
-CARD_NAMES = {
-	1 : "Batman",
-	2 : "Cat Women",
-	3 : "Bane",
-	4 : "Robin",
-	5 : "Poison Ivy",
-	6 : "Two Face",
-	7 : "Harley Quinn",
-	8 : "Joker"
-}
+# A card pack is a folder media/packs/<id>/ holding pack.json (names, front art,
+# back art; paths relative to the folder) and the images.
+# The server loads one with load_pack(); clients start empty and fill the same
+# tables from what the server sends (set_pack), so the server decides the look.
+PACKS_DIR = Path(__file__).parent / "media" / "packs"
+DEFAULT_PACK = "batman"
+
+CARD_NAMES = {}   # value -> display name
+CARD_FRONTS = {}  # value -> front image, relative to the pack folder
+PACK = {"id": None, "back": None}
+
+
+def load_pack(pack_id=DEFAULT_PACK):
+	path = PACKS_DIR / pack_id / "pack.json"
+	if not path.is_file():
+		raise ValueError("unknown card pack %r (looked for %s)" % (pack_id, path))
+	with open(path, encoding="utf-8") as f:
+		data = json.load(f)
+	set_pack({"id": pack_id, "back": data["back"], "cards": data["cards"]})
+
+
+# pack: {"id": str, "back": str, "cards": {"1": {"name": str, "front": str}, ...}}
+def set_pack(pack):
+	CARD_NAMES.clear()
+	CARD_FRONTS.clear()
+	for k, card in pack["cards"].items():
+		CARD_NAMES[int(k)] = str(card["name"])
+		CARD_FRONTS[int(k)] = str(card["front"])
+	PACK["id"] = str(pack["id"])
+	PACK["back"] = str(pack["back"])
+
+
+def pack_to_dict():
+	return {
+		"id": PACK["id"],
+		"back": PACK["back"],
+		"cards": {str(v): {"name": CARD_NAMES[v], "front": CARD_FRONTS[v]} for v in CARD_NAMES},
+	}
+
+
+def card_name(value):
+	return CARD_NAMES.get(value, "Card%s" % value)
+
+
+# image file for a card value or "back". Pack data may come from a server,
+# so anything that would resolve outside the pack folder is refused.
+def card_image_path(key):
+	rel = PACK["back"] if key == "back" else CARD_FRONTS.get(key)
+	if PACK["id"] is None or rel is None:
+		raise KeyError("no art for card %r" % (key,))
+	root = (PACKS_DIR / PACK["id"]).resolve()
+	path = (root / rel).resolve()
+	if PACKS_DIR.resolve() not in root.parents or root not in path.parents:
+		raise ValueError("card art path escapes the pack folder: %r" % rel)
+	return path
+
 
 CARD_DISTRIBUTION = [ 5, 2, 2, 2, 2, 1, 1, 1 ]
 
 def init_deck(rng=None):
+	if not CARD_NAMES:
+		load_pack()
 	cards = []
 	for i, count in enumerate(CARD_DISTRIBUTION):
 		for _ in range(count):
