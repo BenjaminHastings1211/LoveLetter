@@ -28,6 +28,7 @@ class Scenes:
 		self.layout = layout_fn
 		self.on_commit = on_commit
 		self.log = log or (lambda text: None)   # a line for the log, written when the scene gets to it
+		self.parked = {}                # pid -> (Sprite, face): a winner's card left in the middle by a play that ended the round
 
 	# ------------------------------------------------------------ building blocks
 
@@ -139,7 +140,14 @@ class Scenes:
 			return Par(leg(a, b, ka), leg(b, a, kb))
 		return Lazy(build)
 
-	def face_off(self, who, known, losers, winners, staged, home, sequential):
+	def release_parked(self):
+		"""Drop a card left in the middle when the showdown that should have picked it up is not going to happen."""
+		for sprite, _ in self.parked.values():
+			if sprite in self.sprites:
+				self.sprites.remove(sprite)
+		self.parked.clear()
+
+	def face_off(self, who, known, losers, winners, staged, home, sequential, park=False):
 		"""Cards are turned over and compared: the one place Baron and the end of the round share.
 
 		who         player ids whose single hand card is shown, in order
@@ -150,16 +158,20 @@ class Scenes:
 		staged      "middle" (side by side in the middle) or "seats" (big, over their own seat) for the first showing
 		home        "pile": the winners' cards go to their discard pile too; "hand": back to their hand
 		sequential  turn them over one at a time, in order, to build up suspense
+		park        the play that this is part of has ended the round: the winners' cards are left in the middle
+		            (self.parked) for the end-of-round showdown to pick up, instead of going home
+		A lone card (the last player standing) goes straight to the middle: face up, big, held, then home.
 		"""
 		def build():
 			t, L = self.t, self.layout()
 			big_h = L.card_h * 1.5
 			gap = big_h / CARD_ASPECT * 1.3
 			n = len(who)
+			single = n == 1
 			cards = {}       # pid -> (sprite, face it had in the hand)
 
 			def stage(i, pid):
-				if staged == "seats":
+				if staged == "seats" and not single:
 					sx, sy = L.seat[pid]
 					ax, ay = L.aim[pid]
 					return sx + (ax - sx) * 0.3, sy + (ay - sy) * 0.3
@@ -174,15 +186,19 @@ class Scenes:
 
 			def lift(i, pid):
 				def b():
-					hand = t.hands.get(pid) or []
-					key = hand.pop() if hand else "back"
-					t.shift[pid].dx = 0.0
-					x, y = L.hand_xy(pid, 0, 1)
-					s = Sprite(key, x, y, L.hand_h(pid))
-					cards[pid] = (s, key)
-					self.sprites.append(s)
+					if pid in self.parked:       # already out on the table from the play that ended the round
+						s, key = self.parked.pop(pid)
+						cards[pid] = (s, key)
+					else:
+						hand = t.hands.get(pid) or []
+						key = hand.pop() if hand else "back"
+						t.shift[pid].dx = 0.0
+						x, y = L.hand_xy(pid, 0, 1)
+						s = Sprite(key, x, y, L.hand_h(pid))
+						cards[pid] = (s, key)
+						self.sprites.append(s)
 					v = value_of(pid)
-					return self.move(s, v if v is not None else key, stage(i, pid), big_h, 0.7)
+					return self.move(s, v if v is not None else s.key, stage(i, pid), big_h * (1.2 if single else 1), 0.7)
 				return Lazy(b)
 
 			def to_pile(pid):
@@ -198,7 +214,12 @@ class Scenes:
 				return Lazy(b)
 
 			def to_middle(i, pid):
-				return Lazy(lambda: self.move(cards[pid][0], cards[pid][0].key, (L.cx + (i - (len(winners) - 1) / 2) * gap, L.cy), big_h * 1.2, 0.8))
+				# also the moment a card nobody has seen yet gets turned over (a Baron winner's, for the others)
+				def b():
+					v = value_of(pid)
+					s = cards[pid][0]
+					return self.move(s, v if v is not None else s.key, (L.cx + (i - (len(winners) - 1) / 2) * gap, L.cy), big_h * 1.2, 0.8)
+				return Lazy(b)
 
 			def go_home(pid):
 				def b():
@@ -213,6 +234,11 @@ class Scenes:
 				return Lazy(b)
 
 			steps = []
+			if single:
+				# the last one standing: no building up, straight to the middle and held there
+				steps += [lift(0, who[0]), Wait(1.5)]
+				steps.append(Par(*[go_home(p) if p in winners else to_pile(p) for p in who]))
+				return Seq(*steps)
 			if sequential:
 				for i, pid in enumerate(who):
 					steps += [lift(i, pid), Wait(0.55)]
@@ -221,12 +247,18 @@ class Scenes:
 			steps.append(Wait(0.6))
 			if losers:
 				steps.append(Par(*[to_pile(p) for p in losers]))
-			if winners:
+			if winners and park:
+				# the round is over: the winner's card stays where it is, the showdown carries on from here
+				def leave_out():
+					for p in winners:
+						self.parked[p] = cards[p]
+				steps += [Wait(0.4), Call(leave_out)]
+			elif winners:
 				steps += [Wait(0.9), Par(*[to_middle(i, p) for i, p in enumerate(winners)]), Wait(1.5), Par(*[go_home(p) for p in winners])]
 			return Seq(*steps)
 		return Lazy(build)
 
-	def compare(self, a, b, ev):
+	def compare(self, a, b, ev, park=False):
 		"""Baron: both cards go to the middle and turn over (the ones this viewer is allowed to see), the loser's
 		goes to their pile, the winner's grows and stays in the middle a while and then goes back to their hand.
 		The two players involved see each other's card, everybody else only sees the loser's."""
@@ -239,7 +271,7 @@ class Scenes:
 			known[ev.discard_by] = ev.discard
 		loser = ev.discard_by
 		winners = [p for p in (a, b) if p != loser]      # a tie has no loser: both cards stay and go back
-		return self.face_off([a, b], known, [loser] if loser is not None else [], winners, "middle", "hand", False)
+		return self.face_off([a, b], known, [loser] if loser is not None else [], winners, "middle", "hand", False, park)
 
 	def peek(self, target, ev):
 		"""Priest: the target's card goes to the middle and grows. Only the player who played the Priest is
@@ -366,7 +398,7 @@ class Scenes:
 		for pid in ids:
 			cards.append(self.draw(pid, hand[0].value if (pid == me and hand) else None, "deck"))
 
-		steps = [Call(lambda: self.t.begin_round(public, me, total)),
+		steps = [Call(lambda: (self.release_parked(), self.t.begin_round(public, me, total))),
 			Par(*[Seq(Wait(i * STAGGER), c) for i, c in enumerate(cards)])]
 		if first is not None:
 			steps += [Wait(PAUSE), self.draw(first, hand[-1].value if (first == me and hand) else None, "deck")]
@@ -383,8 +415,11 @@ class Scenes:
 			steps += [Wait(PAUSE), self.swap(ev.pid, ev.target_pid, hand)]
 		if ev.card_value == 2 and ev.target_pid is not None:
 			steps += [Wait(PAUSE), self.peek(ev.target_pid, ev)]
+		# a Baron that leaves one player standing ends the round: its winner's card is not sent home, the showdown
+		# that follows carries on with it
+		ends_round = ev.card_value == 3 and ev.discard_by is not None and public.players_remaining <= 1
 		if ev.card_value == 3 and ev.target_pid is not None:
-			steps += [Wait(PAUSE), self.compare(ev.pid, ev.target_pid, ev)]    # also puts the loser on their pile
+			steps += [Wait(PAUSE), self.compare(ev.pid, ev.target_pid, ev, park=ends_round)]    # also puts the loser on their pile
 		elif ev.discard_by is not None and ev.discard is not None:
 			steps += [Wait(PAUSE), self.to_discard(ev.discard_by, ev.discard)]
 			if ev.card_value == 5 and ev.eliminated is None and ev.target_pid is not None:
@@ -399,9 +434,18 @@ class Scenes:
 			steps += [Wait(PAUSE), self.draw(nxt, hand[-1].value if (nxt == me and hand) else None, "deck")]
 
 		def commit():
+			t = self.t
+			if ends_round:
+				# a card is parked in the middle: snapping the hands to the real state now would put it back in
+				# its owner's hand too, so only take what is not on show (who is out, whose turn); the showdown
+				# right after commits everything
+				t.alive.update(public.alive)
+				t.protected.update(public.protected)
+				t.turn = public.turn_player_id
+				return
 			# the real points may already include the round win, the scoreboard waits for the showdown to show it
-			keep = dict(self.t.shown_points)
+			keep = dict(t.shown_points)
 			self.on_commit(public, hand, me)
-			self.t.shown_points = keep
+			t.shown_points = keep
 		steps.append(Call(commit))
 		return Seq(*steps)

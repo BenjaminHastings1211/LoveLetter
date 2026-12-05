@@ -391,6 +391,7 @@ class App:
 	def showdown(self, public, hand, pid, result):
 		# the round is over: every hand still held is turned over (a server that sends no cards, nothing to show)
 		if not result.showdown or not set(result.showdown) <= set(self.table.hands):
+			self.scenes.release_parked()
 			return self.show_board(public, hand, pid)
 		self.animator.run(self.scenes.showdown(result, public, hand, pid))
 
