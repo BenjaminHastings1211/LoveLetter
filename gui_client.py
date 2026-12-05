@@ -723,13 +723,6 @@ class App:
 			mx0, my0, mx1, my1 = L.mat(pid)
 			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=(SEAT_HOVER if (target_cb and pid == self.hover) else SEAT) if alive else SEAT_OUT, outline=outline, width=width)
 			c.tag_lower(bg)
-			if self.clock and self.clock[0] == pid and not t.in_lobby and not t.showdown:
-				# the turn's seconds, on the edge of the mat opposite the name plate, left corner (the right one is for chat bubbles)
-				left = self._clock_left()
-				self._clock_shown = left
-				cx, cy = mx0 + 26, (my0 - pad) if pid in L.plate_below else (my1 + pad)
-				bubbles._round_rect(c, cx - 22, cy - 11, cx + 22, cy + 11, 9, fill=PLATE, outline=ACCENT)
-				c.create_text(cx, cy, text="%ds" % left, fill=ACCENT, font=("Helvetica", 13, "bold"))
 			if target_cb:
 				for it in items + [bg]:
 					c.tag_bind(it, "<Button-1>", lambda e, cb=target_cb: cb())
@@ -784,6 +777,17 @@ class App:
 			size = (max(self.bubble_font.measure(s) for s in b["lines"]) + 2 * bubbles.PAD, line_h * len(b["lines"]) + 2 * bubbles.PAD)
 			box = bubbles.place(L.mat(key), size, (W, H))
 			bubbles.draw(c, b["lines"], line_h, box, ph[0], ph[1], TABLE, runs=b.get("runs"), measure=self.bubble_font.measure)
+
+		# the turn's seconds, last of all so nothing (a card in flight, the shield, a chat bubble) covers them: on the
+		# edge of the mat opposite the name plate, left corner (the right one is for chat bubbles)
+		if self.clock and self.clock[0] in L.seat and not t.in_lobby and not t.showdown:
+			pid = self.clock[0]
+			left = self._clock_left()
+			self._clock_shown = left
+			mx0, my0, mx1, my1 = L.mat(pid)
+			cx, cy = mx0 + 30, (my0 - 10) if pid in L.plate_below else (my1 + 10)
+			bubbles._round_rect(c, cx - 27, cy - 14, cx + 27, cy + 14, 11, fill=PLATE, outline=ACCENT, width=2)
+			c.create_text(cx, cy, text="%ds" % left, fill=ACCENT, font=("Helvetica", 16, "bold"))
 
 
 	def end_round(self, text, game_over):
