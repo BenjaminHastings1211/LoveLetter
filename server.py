@@ -46,6 +46,7 @@ BOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py") 
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
 SEAT_GRACE = 45                # seconds a human who left the lobby (or a spectator) keeps their place, so their token still works
+GATE_TIMEOUT = 10               # most seconds the game waits for every player's screen to finish showing a move before it carries on
 RESET_GRACE = 90               # seconds a room with no human connected waits for someone to come back (a rejoin with a token) before it resets
 MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
 MAX_NAME_LENGTH = 20
@@ -132,6 +133,8 @@ class Server:
 		if pack is not None:
 			load_pack(pack)
 		self.point_threshold = point_threshold
+		self._gate_id = 0
+		self._gate_state = None     # the step the game is holding until every screen has caught up, see _gate
 		self._deadline = None       # loop time the current turn's player must have moved by
 		self._reset_timer = None    # pending reset of an abandoned room, see _reset_when_abandoned
 		self._spectators_seen = 0   # spectators get negative pids, -1, -2, ... never reused
@@ -229,6 +232,7 @@ class Server:
 
 	def _reset(self):
 		log.info("Everyone left, back to an empty lobby")
+		self._cancel_gate()
 		if self._reset_timer is not None:
 			self._reset_timer.cancel()
 			self._reset_timer = None
@@ -341,6 +345,8 @@ class Server:
 			self._send_state(session)
 		elif cmd == "ping":
 			conn.reply(req_id)
+		elif cmd == "done":       # this client has finished showing everything up to gate `gate` (no reply)
+			self._gate_done(session, msg.get("gate"))
 		else:
 			conn.reply(req_id, False, error="unknown command")
 
@@ -352,6 +358,7 @@ class Server:
 			return
 		session.conn = None
 		log.info("%s disconnected", session.name)
+		self._gate_check()          # the game does not wait for somebody who is gone
 		if self.sessions.get(session.pid) is not session:   # already removed (bot replaced, room reset)
 			return
 		if not session.is_bot and not session.spectator:
@@ -370,7 +377,7 @@ class Server:
 
 		self._ensure_host()
 		self._reset_when_abandoned()
-		if self.game.state == PLAYING and self.game.current_pid == session.pid:
+		if self.game.state == PLAYING and self.game.current_pid == session.pid and self._gate_state is None:
 			self._start_turn_io(fresh=False)  # their seat stays and the rest of the turn is theirs, then a default action is played
 
 	# ------------------------------------------------------------ commands
@@ -669,7 +676,9 @@ class Server:
 			msg["result"] = proto.result_to_dict(game.round_result)
 		session.push(msg)
 
-		if game.state == PLAYING and game.current_pid == session.pid:
+		if self._gate_state is not None:
+			pass      # the turn has not started yet, it is sent (to everybody) when the screens have caught up
+		elif game.state == PLAYING and game.current_pid == session.pid:
 			self._start_turn_io(fresh=False)  # resend the turn, with the time that is left
 		elif game.state == PLAYING and self._deadline is not None:
 			self._push_clock(game.current_pid, max(1.0, self._deadline - asyncio.get_running_loop().time()), only=session)
@@ -716,8 +725,55 @@ class Server:
 		if self.game.state in (ROUND_OVER, GAME_OVER):
 			self._announce_round_over(public)
 		else:
+			self._gate(self._next_turn)     # the next turn waits until every screen has finished showing this move
+
+	def _next_turn(self):
+		if self.game.state == PLAYING:
 			self._log_turn()
 			self._start_turn_io()
+
+	# ------------------------------------------------------------ the gate
+	# Every client plays what it is sent as an animation. So that the screens stay in step, whatever starts the next
+	# step (the turn and its clock, a bot's thinking time) waits until each seated human's client has said it is done
+	# ("done" with the gate's id, sent when its animation queue has run dry up to the "gate" message), or GATE_TIMEOUT.
+
+	def _gate(self, then):
+		self._cancel_gate()
+		waiting = {s for s in self.sessions.values() if s.conn is not None and not s.is_bot and not s.spectator}
+		if not waiting:
+			then()
+			return
+		self._gate_id += 1
+		self._gate_state = {"id": self._gate_id, "waiting": waiting, "then": then,
+			"timer": asyncio.get_running_loop().call_later(GATE_TIMEOUT, self._gate_release, self._gate_id, True)}
+		for s in waiting:
+			s.push({"type": "gate", "id": self._gate_id})
+
+	def _cancel_gate(self):
+		if self._gate_state is not None:
+			self._gate_state["timer"].cancel()
+			self._gate_state = None
+
+	def _gate_done(self, session, gate_id):
+		g = self._gate_state
+		if g is not None and g["id"] == gate_id:
+			g["waiting"].discard(session)
+			self._gate_check()
+
+	# nobody left to wait for (they have all answered, or dropped)
+	def _gate_check(self):
+		g = self._gate_state
+		if g is not None and not any(s.conn is not None for s in g["waiting"]):
+			self._gate_release(g["id"])
+
+	def _gate_release(self, gate_id, timed_out=False):
+		g = self._gate_state
+		if g is None or g["id"] != gate_id:
+			return
+		if timed_out:
+			log.info("%s did not finish showing the move in %ds, carrying on without them", ", ".join(s.name for s in g["waiting"]), GATE_TIMEOUT)
+		self._cancel_gate()
+		g["then"]()
 
 	# a chat line from a player that the server writes for them
 	def _say(self, pid, text):
@@ -804,14 +860,14 @@ class Server:
 		for s in self.sessions.values():
 			s.push({"type": "round_start", "public": public, "hand": self._hand(s.pid)})
 		self._log_round_start()
-		self._log_turn()
-		self._start_turn_io()
+		self._gate(self._next_turn)       # the deal has to be shown on every screen first
 
 	# back to the lobby, keeping everyone still connected (and the bots) so more players can join
 	def cmd_end(self):
 		if self.game.state == LOBBY:
 			return "Already in the lobby"
 		self._cancel_timer()
+		self._cancel_gate()
 		self._turn_serial += 1
 
 		old = list(self.sessions.values())
@@ -990,6 +1046,7 @@ class Server:
 			except (OSError, NotImplementedError, ValueError):
 				pass
 			self._cancel_timer()
+			self._cancel_gate()
 			if self._reset_timer is not None:
 				self._reset_timer.cancel()
 			for name in list(self.bots):

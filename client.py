@@ -153,6 +153,9 @@ class Client:
 			else:
 				print("Waiting for the host to start the next round...")
 
+		elif kind == "gate":
+			self._send({"cmd": "done", "gate": msg["id"]})     # nothing to animate here, the game need not wait for this client
+
 		elif kind == "timeout":
 			print("You ran out of time, a move was played for you")
 

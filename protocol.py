@@ -6,6 +6,7 @@ client -> server (every command may carry an "id" which is echoed back in the re
 	{"id":2, "cmd":"play", "card_index":0, "target":1, "guess":3}
 	{"id":3, "cmd":"sync"}                               # ask for a full state resync
 	{"id":4, "cmd":"ping"}
+	{"cmd":"done", "gate":n}                             # my screen has finished showing everything up to the server's "gate" n (no reply)
 	{"id":5, "cmd":"chat", "text":"hi"}                  # "/start", "/exit", ... are host commands, "/watch", "/play", "/help" are for everyone; only the server sees them
 	                                                     # (a join while a game runs, or into a full lobby of humans, seats you as a spectator: the join reply and "state" say "spectator":true, your pid is negative; spectators may chat)
 
@@ -24,6 +25,7 @@ server -> client:
 	{"type":"notice", "text":s}                          # server message (host changed, game ended, ...)
 	{"type":"clock", "pid":n, "seconds":s}              # sent to everybody at the start of a turn (and on a resync): pid has s seconds left to move
 	{"type":"host", "host":name}                         # the host appointed someone else with /host <name>
+	{"type":"gate", "id":n}                              # sent to seated humans after a move / the deal: answer {"cmd":"done","gate":n} once it has been shown (the game waits, at most a few seconds)
 	{"type":"timeout"}                                   # you ran out of time, a move was played for you
 
 Hands are lists of {value, name} cards; the server also sends the card_names table. Every message is built per recipient, so nothing

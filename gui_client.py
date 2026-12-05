@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 import bubbles
 import protocol as proto
-from anim import Animator, Seq, Call, Wait
+from anim import Animator, Seq, Call
 from client import Client, rejoin_command
 from scenes import Scenes
 from table import Table, Layout, TextSprite, CARD_ASPECT
@@ -41,7 +41,6 @@ SHIELD_OPACITY = 0.88   # how solid the protection shield is drawn
 SHIELD_SIZE = 1.25     # its size, in card heights
 BADGE_SIZE = 0.3       # the ? / X laid on an accused card, as a share of the card height
 
-CLOCK_HOLD = 0.8     # seconds another player's turn clock stays up before their already queued move is shown
 FRAME_MS = 16      # ~60 fps, also how often queued server messages are looked at
 
 BG = "#1e2a38"
@@ -96,6 +95,9 @@ class GuiClient(Client):
 		elif kind == "chat":
 			self.ui.post(self.ui.log_chat, msg["name"], msg["color"], msg["text"])
 			self.ui.post_now(self.ui.chat_bubble, msg["pid"], msg["name"], msg["text"])   # not held back by animations
+
+		elif kind == "gate":
+			self.ui.post(self.ui.ack_gate, msg["id"])     # queued behind the animations: only runs when they are over
 
 		elif kind == "clock":
 			self.ui.post(self.ui.set_clock, msg["pid"], time.monotonic() + msg["seconds"])      # counted from now, not from when the animations in front of it are over
@@ -166,6 +168,10 @@ class GuiClient(Client):
 			self.ui.post(self.ui.deal_answered)      # a /start was accepted or refused, the label can be clicked again
 		elif not msg["ok"]:
 			self.ui.post(self.ui.play_rejected, msg["error"])
+
+	def send_done(self, gate_id):
+		if self.loop is not None:
+			self.loop.call_soon_threadsafe(lambda: self._send({"cmd": "done", "gate": gate_id}))
 
 	def chat(self, text):
 		def send():
@@ -857,14 +863,14 @@ class App:
 		self._clear_choices()
 		self.redraw()
 
+	def ack_gate(self, gate_id):
+		# everything the server sent before this has been shown: tell it, so the next turn can start for everybody
+		self.client.send_done(gate_id)
+
 	def set_clock(self, pid, deadline):
 		self.clock = (pid, deadline)
 		self._clock_shown = None
 		self.redraw()
-		if pid != self.table.me:
-			# a bot moves faster than the animations in front of it play, so its move is already queued right behind
-			# this clock and would clear it in the same frame: hold the queue a moment so the clock can be seen
-			self.animator.run(Wait(CLOCK_HOLD))
 
 	def _clock_left(self):
 		return max(0, int(self.clock[1] - time.monotonic())) if self.clock else None
