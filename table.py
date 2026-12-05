@@ -98,10 +98,10 @@ class Layout:
 	def __init__(self, W, H, ids, me):
 		self.W, self.H, self.ids, self.me = W, H, ids, me
 		n = len(ids)
-		self.my_h = max(80, min(260, H * 0.21))        # my cards
-		# discard stacks, opponents' hands, the deck and the set-aside pile are all the same size, a bit smaller than mine
-		self.disc_h = self.back_h = self.pile_h = self.my_h * 0.78
-		self.disc_w = self.disc_h / CARD_ASPECT
+		# every card on the table is the same size: hands (mine too), discard stacks, the deck, the set-aside pile
+		self.card_h = max(70, min(220, H * 0.17))
+		self.my_h = self.disc_h = self.back_h = self.pile_h = self.card_h
+		self.disc_w = self.card_w = self.card_h / CARD_ASPECT
 
 		# top and bottom seats keep room for their name plates, the rest of the table is spread between them
 		top = self.back_h / 2 + 64
@@ -117,7 +117,7 @@ class Layout:
 			slots = [(0.0, 1.0), (0.0, -1.0)]
 		else:
 			slots = [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0)]
-			rx = table_w * 0.31
+			rx = table_w * 0.33
 		self.seat = {}
 		self.aim = {}            # where a seat's discards and big cards head for: the middle of the table
 		self.plate_below = set() # seats on the bottom row put the name plate under the hand
@@ -142,9 +142,26 @@ class Layout:
 		return sx, (sy + h / 2 + 22) if pid in self.plate_below else (sy - h / 2 - 22)
 
 	def disc_center(self, pid):
+		# a card height and a bit in front of the hand (towards the middle), and sideways halfway to the middle,
+		# so a pile never touches its own hand
 		sx, sy = self.seat[pid]
 		ax, ay = self.aim[pid]
-		return sx + (ax - sx) * 0.5, sy + (ay - sy) * 0.5
+		return sx + (ax - sx) * 0.5, sy + (self.card_h + 16 if ay > sy else -(self.card_h + 16))
+
+	DISC_SLOTS = 5
+
+	def mat(self, pid):
+		"""The seat's backdrop. Fixed (hand room for 2 cards, a 5 card pile, a two line name plate), so it is
+		the same size for every player and never changes with what is in it."""
+		sx, sy = self.seat[pid]
+		h, w = self.card_h, self.card_w
+		xs = [self.hand_xy(pid, 0, 2)[0] - w / 2, self.hand_xy(pid, 1, 2)[0] + w / 2,
+			self.disc_xy(pid, 0)[0] - w / 2, self.disc_xy(pid, self.DISC_SLOTS - 1)[0] + w / 2]
+		px, py = self.plate_xy(pid)
+		xs += [px - 70, px + 70]
+		dy = self.disc_center(pid)[1]
+		ys = [sy - h / 2 - 12, sy + h / 2, dy - h / 2, dy + h / 2, py - 19, py + 19]
+		return min(xs), min(ys), max(xs), max(ys)
 
 	def disc_step(self):
 		return self.disc_w * 0.34
@@ -152,7 +169,7 @@ class Layout:
 	def disc_xy(self, pid, idx):
 		# fixed slots, so a new card never moves the ones already there (a stack of 5 is centred)
 		x, y = self.disc_center(pid)
-		return x + (idx - 2) * self.disc_step(), y
+		return x + (idx - (self.DISC_SLOTS - 1) / 2) * self.disc_step(), y
 
 	def deck_xy(self):
 		return self.W - 16 - max(self.disc_w, self.pile_h / CARD_ASPECT) / 2, self.cy

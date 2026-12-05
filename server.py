@@ -3,7 +3,7 @@ Love Letter server. One game room, one TCP connection per player (see protocol.p
 
 Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
 Console:  type commands in this terminal:  start | end | bot [name] | players | help | quit
-Host:     the first human to join; sends /start, /end, /help as chat (never shown to other players)
+Host:     the first human to join; sends /start, /exit, /help as chat (never shown to other players)
 
 The server is authoritative: clients only ever send a requested action, the
 GameController validates it against the legal actions. Everything runs on one
@@ -112,7 +112,7 @@ class Server:
 		if pack is not None:
 			load_pack(pack)
 		self.point_threshold = point_threshold
-		self.host_pid = None  # first human in the room, may use /start and /end
+		self.host_pid = None  # first human in the room, may use /start and /exit
 		self.game = GameController(point_threshold)
 		self.sessions = {}    # pid -> Session
 		self.by_token = {}    # token -> Session
@@ -313,7 +313,7 @@ class Server:
 	# "/command" typed into chat: only ever goes to the server, other players never see it
 	def _host_command(self, conn, session, req_id, text):
 		command = text.split()[0].lower()
-		handlers = {"/start": self.cmd_start, "/end": self.cmd_end, "/help": self._cmd_help}
+		handlers = {"/start": self.cmd_start, "/exit": self.cmd_end, "/help": self._cmd_help}
 		handler = handlers.get(command)
 		if handler is None:
 			conn.reply(req_id, False, error="unknown command %s (try /help)" % command)
@@ -329,7 +329,7 @@ class Server:
 
 	def _cmd_help(self):
 		host = self.sessions[self.host_pid]
-		for line in ("Host commands:", "/start - start the game, or the next round", "/end - end the game and go back to the lobby", "/help - show this list"):
+		for line in ("Host commands:", "/start - start the game, or the next round", "/exit - end the game and go back to the lobby", "/help - show this list"):
 			host.push({"type": "notice", "text": line})
 
 	def _cmd_play(self, conn, session, req_id, msg):
@@ -492,7 +492,7 @@ class Server:
 	def cmd_start(self):
 		game = self.game
 		if game.state == GAME_OVER:
-			return "Game is over. /end goes back to the lobby."
+			return "Game is over. /exit goes back to the lobby."
 		try:
 			game.start_round()
 		except GameError as e:

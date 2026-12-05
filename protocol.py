@@ -6,7 +6,7 @@ client -> server (every command may carry an "id" which is echoed back in the re
 	{"id":2, "cmd":"play", "card_index":0, "target":1, "guess":3}
 	{"id":3, "cmd":"sync"}                               # ask for a full state resync
 	{"id":4, "cmd":"ping"}
-	{"id":5, "cmd":"chat", "text":"hi"}                  # "/start", "/end", "/help" are host commands, only the server sees them
+	{"id":5, "cmd":"chat", "text":"hi"}                  # "/start", "/exit", "/help" are host commands, only the server sees them
 
 server -> client:
 	{"reply_to":1, "ok":true, ...}                       # answer to a command

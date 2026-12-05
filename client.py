@@ -139,7 +139,7 @@ class Client:
 			self._update(msg)
 			print(self._paint(describe_round_result(proto.result_from_dict(msg["result"]), self.public.names)))
 			if msg["game_over"]:
-				print("Game over. Waiting for the host to /end back to the lobby...")
+				print("Game over. Waiting for the host to /exit back to the lobby...")
 			else:
 				print("Waiting for the host to start the next round...")
 
@@ -153,7 +153,7 @@ class Client:
 				return False
 			self.pid = msg["pid"]
 			self.token = msg["token"]
-			print("Joined as %s%s. To reclaim your seat after a disconnect: --token %s" % (self._color(msg["name"]), " (host: /start, /end)" if msg.get("host") else "", self.token))
+			print("Joined as %s%s. To reclaim your seat after a disconnect: --token %s" % (self._color(msg["name"]), " (host: /start, /exit)" if msg.get("host") else "", self.token))
 		elif not msg["ok"]:
 			print("! %s" % msg["error"])
 

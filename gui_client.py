@@ -292,7 +292,7 @@ class App:
 		self.status.configure(text="Joined as %s" % name)
 		self.log("Joined as %s. To reclaim your seat after a disconnect: --token %s" % (name, token))
 		if host:
-			self.log("You are the host. Type /start to start the game, /end to go back to the lobby, /help for more.", "head")
+			self.log("You are the host. Type /start to start the game, /exit to go back to the lobby, /help for more.", "head")
 
 	def show_lobby(self, players, max_players, host=None, colors=None):
 		if self.table.names and not self.table.in_lobby:   # coming back from a game the host ended
@@ -371,18 +371,10 @@ class App:
 			alive = t.alive.get(pid, True)
 			items = []
 			sx, sy = L.seat[pid]
-			x0, y0, x1, y1 = sx, sy, sx, sy
 
-			def grow(bx0, by0, bx1, by1):
-				nonlocal x0, y0, x1, y1
-				x0, y0, x1, y1 = min(x0, bx0), min(y0, by0), max(x1, bx1), max(y1, by1)
-
-			# hand. The backdrop always has room for two cards so it does not twitch as cards come and go.
+			# hand
 			h = L.hand_h(pid)
 			w = h / CARD_ASPECT
-			for j in (0, 1):
-				bx, _ = L.hand_xy(pid, j, 2)
-				grow(bx - w / 2, sy - h / 2 - 12, bx + w / 2, sy + h / 2)
 			hand = t.hands.get(pid, [])
 			dx = t.shift[pid].dx
 			for j, key in enumerate(hand):
@@ -409,18 +401,12 @@ class App:
 			if tags:
 				label += "\n" + ", ".join(tags)
 			px, py = L.plate_xy(pid)
-			grow(px - 70, py - 19, px + 70, py + 19)   # always room for the second line (OUT / PROTECTED), so the mat never changes size
 			txt = c.create_text(px, py, text=label, fill=(t.colors.get(pid) or FG) if alive else MUTED, font=("Helvetica", 12, "bold"), justify="center")
 			items.append(txt)
-			grow(*c.bbox(txt))
 
 			# discards: oldest at the back, each newer card offset on top
 			disc = t.discards.get(pid, [])
 			dh, dw = L.disc_h, L.disc_w
-			for j in range(max(5, len(disc))):
-				bx, by = L.disc_xy(pid, j)
-				if j < 5 or j < len(disc):
-					grow(bx - dw / 2, by - dh / 2, bx + dw / 2, by + dh / 2)
 			if disc:
 				for j, v in enumerate(disc):
 					bx, by = L.disc_xy(pid, j)
@@ -435,7 +421,8 @@ class App:
 			if target_cb:
 				outline, width = GOOD, 4
 			pad = 10
-			bg = c.create_rectangle(x0 - pad, y0 - pad, x1 + pad, y1 + pad, fill=SEAT if alive else SEAT_OUT, outline=outline, width=width)
+			mx0, my0, mx1, my1 = L.mat(pid)
+			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=SEAT if alive else SEAT_OUT, outline=outline, width=width)
 			c.tag_lower(bg)
 			if target_cb:
 				for it in items + [bg]:
@@ -468,7 +455,7 @@ class App:
 			self.log(line, "good")
 		if game_over:
 			self.status.configure(text="Game over")
-			self.info.configure(text="Waiting for the host to /end back to the lobby")
+			self.info.configure(text="Waiting for the host to /exit back to the lobby")
 			self.log("Game over", "head")
 		else:
 			self.status.configure(text="Round over")
