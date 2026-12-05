@@ -1,0 +1,145 @@
+"""
+Terminal client.   python3 client.py NAME [--host 127.0.0.1] [--port 9000] [--token TOKEN]
+
+Prints server events as they arrive and prompts for a move when it is your turn.
+If you get disconnected, rejoin your seat with the token printed when you joined.
+"""
+
+import argparse
+import asyncio
+import sys
+import threading
+
+import protocol as proto
+from HumanLogic import prompt_action, describe_event
+from TerminalRender import print_board, describe_round_result
+
+
+# run a blocking function (input prompts) in a daemon thread so it never keeps the process alive
+def run_in_thread(fn, *args):
+	loop = asyncio.get_running_loop()
+	future = loop.create_future()
+
+	def worker():
+		try:
+			result = fn(*args)
+		except BaseException as e:
+			loop.call_soon_threadsafe(lambda: future.done() or future.set_exception(e))
+		else:
+			loop.call_soon_threadsafe(lambda: future.done() or future.set_result(result))
+
+	threading.Thread(target=worker, daemon=True).start()
+	return future
+
+
+class Client:
+	def __init__(self, name, token=None):
+		self.name = name
+		self.token = token
+		self.pid = None
+		self.public = None
+		self.writer = None
+		self._next_id = 0
+		self._join_id = None
+		self._tasks = set()
+
+	def _send(self, msg):
+		self._next_id += 1
+		self.writer.write(proto.encode({"id": self._next_id, **msg}))
+		return self._next_id
+
+	async def run(self, host, port):
+		reader, self.writer = await asyncio.open_connection(host, port, limit=proto.MAX_LINE)
+
+		join = {"cmd": "join", "name": self.name}
+		if self.token:
+			join["token"] = self.token
+		self._join_id = self._send(join)
+
+		while True:
+			line = await reader.readline()
+			if not line:
+				print("Disconnected from server")
+				return
+			try:
+				msg = proto.decode(line)
+			except proto.ProtocolError:
+				continue
+			if self._handle(msg) is False:
+				return
+
+	def _handle(self, msg):
+		if "reply_to" in msg:
+			return self._handle_reply(msg)
+
+		kind = msg.get("type")
+
+		if kind == "lobby":
+			print("Lobby (%d/%d): %s" % (len(msg["players"]), msg["max_players"], ", ".join(msg["players"])))
+
+		elif kind == "state":
+			self._update(msg)
+			print("Synced with server (%s)" % msg["phase"])
+			if msg["phase"] == "lobby":
+				print("Lobby: %s" % ", ".join(msg["players"]))
+
+		elif kind == "round_start":
+			self._update(msg)
+			print("\n=== New round ===")
+
+		elif kind == "event":
+			self._update(msg)
+			print(describe_event(self.public.names, proto.event_from_dict(msg["event"])))
+
+		elif kind == "turn":
+			task = asyncio.create_task(self._take_turn(msg))
+			self._tasks.add(task)
+			task.add_done_callback(self._tasks.discard)
+
+		elif kind == "round_over":
+			self._update(msg)
+			print(describe_round_result(proto.result_from_dict(msg["result"]), self.public.names))
+			if msg["game_over"]:
+				print("Game over")
+				return False
+			print("Waiting for the host to start the next round...")
+
+		elif kind == "timeout":
+			print("You ran out of time, a move was played for you")
+
+	def _handle_reply(self, msg):
+		if msg["reply_to"] == self._join_id:
+			if not msg["ok"]:
+				print("Could not join: %s" % msg["error"])
+				return False
+			self.pid = msg["pid"]
+			self.token = msg["token"]
+			print("Joined as %s. To reclaim your seat after a disconnect: --token %s" % (msg["name"], self.token))
+		elif not msg["ok"]:
+			print("! %s" % msg["error"])
+
+	def _update(self, msg):
+		if "public" in msg:
+			self.public = proto.public_from_dict(msg["public"])
+
+	async def _take_turn(self, msg):
+		view = proto.view_from_turn_message(self.pid, msg)
+		print_board(view.public, viewer_pid=self.pid, viewer_hand=view.hand)
+		print("Your turn! (%ds)" % msg["timeout"])
+
+		action = await run_in_thread(prompt_action, view)
+		self._send({"cmd": "play", **proto.action_to_dict(action)})
+
+
+if __name__ == '__main__':
+	parser = argparse.ArgumentParser()
+	parser.add_argument("name")
+	parser.add_argument("--host", default="127.0.0.1")
+	parser.add_argument("--port", type=int, default=9000)
+	parser.add_argument("--token")
+	args = parser.parse_args()
+
+	try:
+		asyncio.run(Client(args.name, args.token).run(args.host, args.port))
+	except (KeyboardInterrupt, ConnectionError):
+		pass

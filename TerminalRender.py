@@ -107,3 +107,23 @@ def render_board_last_n_discards(gs, n=6, **kwargs) -> str:
     v.discard_pile = gs.discard_pile
     v.discards_by_player = {pid: (gs.discards_by_player.get(pid, [])[-n:]) for pid in (gs.names.keys() or gs.alive.keys())}
     return render_board(v, **kwargs)
+
+# ---------- round result text (used by the local runner, the server console and the network client) ----------
+def describe_round_result(result, names) -> str:
+    lines = []
+    if result.reason in ("high_card", "discard_sum", "shared"):
+        lines.append("out of cards, tie breaker")
+        for pid, value in result.showdown.items():
+            lines.append("%s held %s" % (names[pid], card_to_str(value)))
+        if result.reason == "discard_sum":
+            lines.append("tied on cards in hand, won on discard sum")
+        elif result.reason == "shared":
+            lines.append("tied on cards in hand and discard sum")
+
+    for pid in result.winners:
+        lines.append("%s Won the round!" % names[pid])
+
+    if result.game_winner is not None:
+        lines.append("%s Wins the game" % names[result.game_winner])
+
+    return "\n".join(lines)

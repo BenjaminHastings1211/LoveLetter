@@ -4,7 +4,7 @@ import os
 from GameController import (
 	GameController, HUMAN, AGENT, PLAYING, GAME_OVER, IllegalAction,
 )
-from TerminalRender import print_board
+from TerminalRender import print_board, describe_round_result
 
 log = logging.getLogger(__name__)
 
@@ -54,23 +54,7 @@ def play_turn(game):
 
 
 def announce_round(game):
-	result = game.round_result
-	names = game.public_state.names
-
-	if result.reason == "high_card" or result.reason == "discard_sum" or result.reason == "shared":
-		print("out of cards, tie breaker")
-		for pid, value in result.showdown.items():
-			print("%s held card %d"%(names[pid], value))
-		if result.reason == "discard_sum":
-			print("tied on cards in hand, won on discard sum")
-		elif result.reason == "shared":
-			print("tied on cards in hand and discard sum")
-
-	for pid in result.winners:
-		print("%s Won the round!"%names[pid])
-
-	if result.game_winner is not None:
-		print(names[result.game_winner], "Wins the game")
+	print(describe_round_result(game.round_result, game.public_state.names))
 
 
 def run_game(game):

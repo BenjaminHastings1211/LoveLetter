@@ -1,0 +1,447 @@
+"""
+Love Letter server. One game room, one TCP connection per player (see protocol.py).
+
+Run:      python3 server.py [--host 127.0.0.1] [--port 9000] [--points 7]
+Console:  type commands in this terminal:  start | bot [name] | players | help | quit
+
+The server is authoritative: clients only ever send a requested action, the
+GameController validates it against the legal actions. Everything runs on one
+asyncio loop and all game mutation happens in synchronous code (no awaits in the
+middle of a state change), so no locking is needed.
+"""
+
+import argparse
+import asyncio
+import logging
+import os
+import secrets
+import sys
+
+import protocol as proto
+from GameController import (
+	GameController, GameError, HUMAN, AGENT, LOBBY, PLAYING, ROUND_OVER, GAME_OVER, MAX_PLAYERS,
+)
+from TerminalRender import describe_round_result
+
+log = logging.getLogger("server")
+
+TURN_TIMEOUT = 60              # seconds a connected player has to move
+DISCONNECTED_TURN_TIMEOUT = 3  # a player whose connection dropped is auto-played quickly
+BOT_DELAY = 1.0                # pause before a bot moves so humans can follow along
+JOIN_TIMEOUT = 30              # a connection must send "join" within this long
+MAX_BAD_MESSAGES = 5
+MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
+MAX_NAME_LENGTH = 20
+
+PHASE = {LOBBY: "lobby", PLAYING: "playing", ROUND_OVER: "round_over", GAME_OVER: "game_over"}
+
+
+class Connection:
+	def __init__(self, writer):
+		self.writer = writer
+		self.seq = 0
+		self.closed = False
+
+	def _write(self, msg):
+		if self.closed:
+			return
+		if self.writer.transport.get_write_buffer_size() > MAX_WRITE_BUFFER:
+			log.warning("client not reading, dropping connection")
+			self.close()
+			return
+		self.writer.write(proto.encode(msg))
+
+	def reply(self, req_id, ok=True, **fields):
+		self._write({"reply_to": req_id, "ok": ok, **fields})
+
+	def push(self, msg):
+		self.seq += 1
+		self._write({**msg, "seq": self.seq})
+
+	def close(self):
+		if not self.closed:
+			self.closed = True
+			self.writer.close()
+
+
+class Session:
+	def __init__(self, pid, name, token, is_bot=False):
+		self.pid = pid
+		self.name = name
+		self.token = token
+		self.is_bot = is_bot
+		self.conn = None  # None while disconnected (and always for bots)
+
+	def push(self, msg):
+		if self.conn is not None:
+			self.conn.push(msg)
+
+
+def default_action(view):
+	# used on timeout / failure: first legal move, but don't suicide with the Joker if avoidable
+	safe = [a for a in view.legal_actions if view.hand[a.card_index].value != 8]
+	return (safe or list(view.legal_actions))[0]
+
+
+class Server:
+	def __init__(self, point_threshold=7):
+		self.game = GameController(point_threshold)
+		self.sessions = {}    # pid -> Session
+		self.by_token = {}    # token -> Session
+		self._timer = None
+		self._turn_serial = 0
+		self._stop = asyncio.Event()
+		self._stdin_buffer = b""
+
+	# ------------------------------------------------------------ connections
+
+	async def handle_client(self, reader, writer):
+		conn = Connection(writer)
+		session = None
+		bad_messages = 0
+
+		try:
+			while True:
+				try:
+					line = await asyncio.wait_for(reader.readline(), None if session else JOIN_TIMEOUT)
+				except asyncio.TimeoutError:
+					break
+				except ValueError:  # line longer than MAX_LINE
+					conn.reply(None, False, error="message too long")
+					break
+				if not line:
+					break
+
+				try:
+					msg = proto.decode(line)
+				except proto.ProtocolError as e:
+					bad_messages += 1
+					conn.reply(None, False, error=str(e))
+					if bad_messages >= MAX_BAD_MESSAGES:
+						break
+					continue
+
+				session = self._dispatch(conn, session, msg)
+		except ConnectionError:
+			pass
+		finally:
+			self._disconnect(conn, session)
+			conn.close()
+
+	def _dispatch(self, conn, session, msg):
+		req_id = msg.get("id")
+		cmd = msg.get("cmd")
+
+		if cmd == "join":
+			return self._cmd_join(conn, session, req_id, msg)
+
+		if session is None:
+			conn.reply(req_id, False, error="join first")
+			return None
+
+		if cmd == "play":
+			self._cmd_play(conn, session, req_id, msg)
+		elif cmd == "sync":
+			conn.reply(req_id)
+			self._send_state(session)
+		elif cmd == "ping":
+			conn.reply(req_id)
+		else:
+			conn.reply(req_id, False, error="unknown command")
+
+		return session
+
+	def _disconnect(self, conn, session):
+		# a stale connection (replaced by a reconnect) must not touch the session
+		if session is None or session.conn is not conn:
+			return
+		session.conn = None
+		log.info("%s disconnected", session.name)
+
+		if self.game.state == LOBBY:
+			self.game.remove_player(session.pid)
+			del self.sessions[session.pid]
+			del self.by_token[session.token]
+			self._broadcast_lobby()
+		elif self.game.state == PLAYING and self.game.current_pid == session.pid:
+			self._start_turn_io()  # re-arms the timer with the short disconnected timeout
+
+	# ------------------------------------------------------------ commands
+
+	def _cmd_join(self, conn, session, req_id, msg):
+		if session is not None:
+			conn.reply(req_id, False, error="already joined")
+			return session
+
+		token = msg.get("token")
+		if token is not None:
+			session = self.by_token.get(token) if isinstance(token, str) else None
+			if session is None:
+				conn.reply(req_id, False, error="unknown token")
+				return None
+			if session.conn is not None:
+				session.conn.close()
+			session.conn = conn
+			conn.reply(req_id, pid=session.pid, token=session.token, name=session.name, rejoined=True)
+			log.info("%s reconnected", session.name)
+			self._send_state(session)
+			return session
+
+		name = msg.get("name")
+		if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_NAME_LENGTH or not name.isprintable():
+			conn.reply(req_id, False, error="name must be 1-%d printable characters" % MAX_NAME_LENGTH)
+			return None
+		name = name.strip()
+
+		try:
+			player = self.game.add_player(name, HUMAN)
+		except GameError as e:
+			conn.reply(req_id, False, error=str(e))
+			return None
+
+		session = Session(player.id, name, secrets.token_hex(16))
+		session.conn = conn
+		self.sessions[player.id] = session
+		self.by_token[session.token] = session
+
+		conn.reply(req_id, pid=session.pid, token=session.token, name=name, rejoined=False)
+		log.info("%s joined", name)
+		self._broadcast_lobby()
+		return session
+
+	def _cmd_play(self, conn, session, req_id, msg):
+		try:
+			action = proto.parse_action(msg)
+			events = self.game.play(session.pid, action)
+		except GameError as e:
+			conn.reply(req_id, False, error=str(e))
+			return
+		except proto.ProtocolError as e:
+			conn.reply(req_id, False, error=str(e))
+			return
+
+		conn.reply(req_id)
+		self._publish(events)
+
+	# ------------------------------------------------------------ broadcasting
+
+	def _hand(self, pid):
+		return proto.hand_to_list(self.game.players_map[pid].hand)
+
+	def _broadcast_lobby(self):
+		players = [self.game.players_map[pid].name for pid in self.game.players]
+		for s in self.sessions.values():
+			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS})
+
+	def _send_state(self, session):
+		game = self.game
+		msg = {
+			"type": "state",
+			"phase": PHASE[game.state],
+			"pid": session.pid,
+			"players": [game.players_map[pid].name for pid in game.players],
+		}
+		if game.state != LOBBY:
+			msg["public"] = proto.public_to_dict(game.public_state)
+			msg["hand"] = self._hand(session.pid)
+		if game.round_result is not None:
+			msg["result"] = proto.result_to_dict(game.round_result)
+		session.push(msg)
+
+		if game.state == PLAYING and game.current_pid == session.pid:
+			self._start_turn_io()  # resend the turn and restart the timer
+
+	# called after every successful game.play()
+	def _publish(self, events):
+		self._cancel_timer()
+		public = proto.public_to_dict(self.game.public_state)
+
+		for s in self.sessions.values():
+			for event in events:
+				s.push({
+					"type": "event",
+					"event": proto.event_to_dict(event.redacted_for(s.pid)),
+					"public": public,
+					"hand": self._hand(s.pid),
+				})
+
+		if self.game.state in (ROUND_OVER, GAME_OVER):
+			self._announce_round_over(public)
+		else:
+			self._start_turn_io()
+
+	def _announce_round_over(self, public):
+		game = self.game
+		for s in self.sessions.values():
+			s.push({
+				"type": "round_over",
+				"result": proto.result_to_dict(game.round_result),
+				"public": public,
+				"game_over": game.state == GAME_OVER,
+			})
+
+		print(describe_round_result(game.round_result, game.public_state.names))
+		if game.state == GAME_OVER:
+			print("Game over. Restart the server to play again.")
+		else:
+			print("Round over. Type 'start' for the next round.")
+
+	# ------------------------------------------------------------ turns
+
+	def _cancel_timer(self):
+		if self._timer is not None:
+			self._timer.cancel()
+			self._timer = None
+
+	# tell whoever's turn it is to move, and arm the timer that moves for them if they don't
+	def _start_turn_io(self):
+		self._cancel_timer()
+		self._turn_serial += 1
+		pid = self.game.current_pid
+		session = self.sessions[pid]
+		serial = self._turn_serial
+		loop = asyncio.get_running_loop()
+
+		if session.is_bot:
+			self._timer = loop.call_later(BOT_DELAY, self._bot_move, pid, serial)
+			return
+
+		if session.conn is not None:
+			session.push(proto.turn_message(self.game.view_for(pid), TURN_TIMEOUT))
+			timeout = TURN_TIMEOUT
+		else:
+			timeout = DISCONNECTED_TURN_TIMEOUT
+		self._timer = loop.call_later(timeout, self._on_timeout, pid, serial)
+
+	def _turn_is_current(self, pid, serial):
+		return serial == self._turn_serial and self.game.state == PLAYING and self.game.current_pid == pid
+
+	def _on_timeout(self, pid, serial):
+		if not self._turn_is_current(pid, serial):
+			return
+		view = self.game.view_for(pid)
+		log.info("%s timed out, playing a default action", self.sessions[pid].name)
+		self.sessions[pid].push({"type": "timeout"})
+		self._publish(self.game.play(pid, default_action(view)))
+
+	def _bot_move(self, pid, serial):
+		if not self._turn_is_current(pid, serial):
+			return
+		view = self.game.view_for(pid)
+		try:
+			action = self.game.players_map[pid].decide(view)
+			if action not in view.legal_actions:
+				raise GameError("bot returned an illegal action")
+		except Exception:
+			log.exception("bot failed, playing a default action")
+			action = default_action(view)
+		self._publish(self.game.play(pid, action))
+
+	# ------------------------------------------------------------ server console
+
+	def cmd_start(self):
+		game = self.game
+		if game.state == GAME_OVER:
+			print("Game is over. Restart the server to play again.")
+			return
+		try:
+			game.start_round()
+		except GameError as e:
+			print(e)
+			return
+
+		public = proto.public_to_dict(game.public_state)
+		for s in self.sessions.values():
+			s.push({"type": "round_start", "public": public, "hand": self._hand(s.pid)})
+		print("Round started")
+		self._start_turn_io()
+
+	def cmd_bot(self, name=None):
+		name = name or "Bot%d" % (len(self.sessions) + 1)
+		try:
+			player = self.game.add_player(name, AGENT)
+		except GameError as e:
+			print(e)
+			return
+		self.sessions[player.id] = Session(player.id, name, None, is_bot=True)
+		print("Added bot %s" % name)
+		self._broadcast_lobby()
+
+	def cmd_players(self):
+		if not self.sessions:
+			print("(no players)")
+		for s in self.sessions.values():
+			status = "bot" if s.is_bot else ("connected" if s.conn else "disconnected")
+			print("%d  %-20s %s  points=%d" % (s.pid, s.name, status, self.game.players_map[s.pid].points))
+
+	# raw reads + our own line splitting: sys.stdin.readline() buffers internally, so with several
+	# lines arriving at once (paste, pipes) the loop would not be woken up for the later ones
+	def on_console_data(self):
+		fd = sys.stdin.fileno()
+		data = os.read(fd, 4096)
+		if not data:  # stdin closed, keep serving
+			asyncio.get_running_loop().remove_reader(fd)
+			return
+
+		self._stdin_buffer += data
+		while b"\n" in self._stdin_buffer:
+			line, self._stdin_buffer = self._stdin_buffer.split(b"\n", 1)
+			self.on_console_line(line.decode("utf-8", errors="replace"))
+
+	def on_console_line(self, line):
+		parts = line.split()
+		if not parts:
+			return
+		cmd, args = parts[0].lower(), parts[1:]
+
+		if cmd == "start":
+			self.cmd_start()
+		elif cmd == "bot":
+			self.cmd_bot(args[0] if args else None)
+		elif cmd == "players":
+			self.cmd_players()
+		elif cmd in ("quit", "exit", "stop"):
+			self._stop.set()
+		else:
+			print("commands: start | bot [name] | players | quit")
+
+	# ------------------------------------------------------------ lifecycle
+
+	async def run(self, host, port):
+		server = await asyncio.start_server(self.handle_client, host, port, limit=proto.MAX_LINE)
+		loop = asyncio.get_running_loop()
+		try:
+			loop.add_reader(sys.stdin.fileno(), self.on_console_data)
+		except (OSError, NotImplementedError, ValueError):
+			log.warning("console input not available")
+
+		print("Listening on %s:%d" % (host, port))
+		print("commands: start | bot [name] | players | quit")
+
+		try:
+			await self._stop.wait()
+		finally:
+			try:
+				loop.remove_reader(sys.stdin.fileno())
+			except (OSError, NotImplementedError, ValueError):
+				pass
+			self._cancel_timer()
+			server.close()
+			for s in self.sessions.values():
+				if s.conn is not None:
+					s.conn.close()
+			await server.wait_closed()
+
+
+if __name__ == '__main__':
+	parser = argparse.ArgumentParser()
+	parser.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to accept connections from other machines")
+	parser.add_argument("--port", type=int, default=9000)
+	parser.add_argument("--points", type=int, default=7)
+	args = parser.parse_args()
+
+	logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+	try:
+		asyncio.run(Server(args.points).run(args.host, args.port))
+	except KeyboardInterrupt:
+		pass
