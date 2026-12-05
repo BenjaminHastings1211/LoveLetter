@@ -96,6 +96,9 @@ class GuiClient(Client):
 			self.ui.post(self.ui.log_chat, msg["name"], msg["color"], msg["text"])
 			self.ui.post_now(self.ui.chat_bubble, msg["pid"], msg["name"], msg["text"])   # not held back by animations
 
+		elif kind == "presence":
+			self.ui.post(self.ui.redraw)       # a player dropped or came back, their plate changes
+
 		elif kind == "notice":
 			self.ui.post(self.ui.log, msg["text"], "head")
 
@@ -574,11 +577,12 @@ class App:
 				name = name[:-1]
 			name += "…"
 		kind = self.client.kinds.get(t.names[pid])
-		second = [kind or ("You" if pid == t.me else "Human")]
+		gone = t.names[pid] in self.client.disconnected
+		second = ["Disconnected…"] if gone else [kind or ("You" if pid == t.me else "Human")]
 		if not alive:
 			second.append("OUT")
 		items.append(c.create_text(x0 + 16, py - 9, text=name, anchor="w", fill=color, font=self.plate_font))
-		items.append(c.create_text(x0 + 16, py + 11, text=" · ".join(second), anchor="w", fill=BAD if not alive else MUTED, font=("Helvetica", 11)))
+		items.append(c.create_text(x0 + 16, py + 11, text=" · ".join(second), anchor="w", fill=BAD if (gone or not alive) else MUTED, font=("Helvetica", 11)))
 		if show_points:
 			pts = t.shown_points.get(pid, 0)
 			items.append(c.create_line(x1 - 52, y0 + 8, x1 - 52, y1 - 8, fill=bubbles.mix(PLATE, color, 0.35)))

@@ -33,7 +33,7 @@ from HumanLogic import describe_event
 log = logging.getLogger("server")
 
 TURN_TIMEOUT = 60              # seconds a connected player has to move
-DISCONNECTED_TURN_TIMEOUT = 3  # a player whose connection dropped is auto-played quickly
+DISCONNECTED_TURN_TIMEOUT = 3  # a player already gone when their turn starts gets only this long (a drop in the middle of a turn keeps the rest of it)
 # kinds of bot: difficulty for the command line -> how bot.py is told
 BOT_KINDS = {"easy": "random", "normal": "smart", "hard": "montecarlo"}
 BOT_KIND_ALIASES = {"random": "easy", "smart": "normal", "heuristic": "normal", "monte": "hard", "montecarlo": "hard", "montycarlo": "hard", "mc": "hard"}
@@ -132,6 +132,7 @@ class Server:
 		if pack is not None:
 			load_pack(pack)
 		self.point_threshold = point_threshold
+		self._deadline = None       # loop time the current turn's player must have moved by
 		self._reset_timer = None    # pending reset of an abandoned room, see _reset_when_abandoned
 		self._spectators_seen = 0   # spectators get negative pids, -1, -2, ... never reused
 		self.host_pid = None  # first human in the room, may use /start and /exit
@@ -162,6 +163,13 @@ class Server:
 
 	def _colors(self):
 		return {s.name: s.color for s in self.sessions.values()}
+
+	def _disconnected(self):
+		return [s.name for s in self.sessions.values() if s.conn is None and not s.is_bot and not s.spectator]
+
+	def _presence(self):
+		for s in self.sessions.values():
+			s.push({"type": "presence", "disconnected": self._disconnected()})
 
 	def _kinds(self):
 		return {s.name: s.kind for s in self.sessions.values() if s.kind}
@@ -340,6 +348,9 @@ class Server:
 		log.info("%s disconnected", session.name)
 		if self.sessions.get(session.pid) is not session:   # already removed (bot replaced, room reset)
 			return
+		if not session.is_bot and not session.spectator:
+			self._presence()       # their plate says "Disconnected..." until they are back
+			self._notice("%s lost their connection" % session.name)
 
 		if session.spectator or self.game.state == LOBBY:
 			if session.is_bot:
@@ -354,7 +365,7 @@ class Server:
 		self._ensure_host()
 		self._reset_when_abandoned()
 		if self.game.state == PLAYING and self.game.current_pid == session.pid:
-			self._start_turn_io()  # re-arms the timer with the short disconnected timeout
+			self._start_turn_io(fresh=False)  # their seat stays and the rest of the turn is theirs, then a default action is played
 
 	# ------------------------------------------------------------ commands
 
@@ -387,6 +398,8 @@ class Server:
 				self.host_pid = session.pid
 			conn.reply(req_id, pid=session.pid, token=session.token, name=session.name, color=session.color,
 				host=self.host_pid == session.pid, rejoined=True, spectator=session.spectator, pack=proto.pack_to_dict())
+			self._presence()
+			self._notice("%s is back" % session.name)
 			log.info("token accepted: %s has returned (%s)", session.name, "watching" if session.spectator else "seat %d" % (self.game.players.index(session.pid) + 1))
 			self._send_state(session)
 			return session
@@ -598,7 +611,7 @@ class Server:
 	def _broadcast_lobby(self):
 		players = [self.game.players_map[pid].name for pid in self.game.players]
 		for s in self.sessions.values():
-			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS, "colors": self._colors(), "kinds": self._kinds(), "host": self._host_name(),
+			s.push({"type": "lobby", "players": players, "max_players": MAX_PLAYERS, "colors": self._colors(), "kinds": self._kinds(), "disconnected": self._disconnected(), "host": self._host_name(),
 				"points_to_win": self.point_threshold, "spectators": self._spectator_names()})
 
 	def _spectator_names(self):
@@ -616,6 +629,7 @@ class Server:
 			"spectator": session.spectator,
 			"colors": self._colors(),
 			"kinds": self._kinds(),
+			"disconnected": self._disconnected(),
 			"host": self._host_name(),
 			"pace": self.pace,
 			"points_to_win": self.point_threshold,
@@ -628,7 +642,7 @@ class Server:
 		session.push(msg)
 
 		if game.state == PLAYING and game.current_pid == session.pid:
-			self._start_turn_io()  # resend the turn and restart the timer
+			self._start_turn_io(fresh=False)  # resend the turn, with the time that is left
 
 	def _log_events(self, events):
 		names = self.game.public_state.names
@@ -708,7 +722,9 @@ class Server:
 			self._timer = None
 
 	# tell whoever's turn it is to move, and arm the timer that moves for them if they don't
-	def _start_turn_io(self):
+	# fresh: a new turn (a full turn, or the short timeout if they are gone already). Not fresh (a disconnect or a
+	# resync in the middle of the turn): the same deadline carries on, nobody gets extra time by reconnecting.
+	def _start_turn_io(self, fresh=True):
 		self._cancel_timer()
 		self._turn_serial += 1
 		pid = self.game.current_pid
@@ -716,12 +732,13 @@ class Server:
 		serial = self._turn_serial
 		loop = asyncio.get_running_loop()
 
+		now = loop.time()
+		if fresh or self._deadline is None:
+			self._deadline = now + (TURN_TIMEOUT if session.conn is not None else DISCONNECTED_TURN_TIMEOUT)
+		remaining = max(1.0, self._deadline - now)
 		if session.conn is not None:
-			session.push(proto.turn_message(self.game.view_for(pid), TURN_TIMEOUT))
-			timeout = TURN_TIMEOUT
-		else:
-			timeout = DISCONNECTED_TURN_TIMEOUT
-		self._timer = loop.call_later(timeout, self._on_timeout, pid, serial)
+			session.push(proto.turn_message(self.game.view_for(pid), int(remaining)))
+		self._timer = loop.call_later(remaining, self._on_timeout, pid, serial)
 
 	def _turn_is_current(self, pid, serial):
 		return serial == self._turn_serial and self.game.state == PLAYING and self.game.current_pid == pid
@@ -730,8 +747,12 @@ class Server:
 		if not self._turn_is_current(pid, serial):
 			return
 		view = self.game.view_for(pid)
-		log.info("%s timed out, playing a default action", self.sessions[pid].name)
-		self.sessions[pid].push({"type": "timeout"})
+		session = self.sessions[pid]
+		if session.conn is None:
+			log.info("%s is disconnected, playing a default action for them", session.name)
+		else:
+			log.info("%s ran out of time (%ds), playing a default action", session.name, TURN_TIMEOUT)
+		session.push({"type": "timeout"})
 		self._publish(self.game.play(pid, default_action(view)))
 
 	# ------------------------------------------------------------ server console

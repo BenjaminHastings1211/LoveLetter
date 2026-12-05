@@ -45,6 +45,7 @@ class Client:
 		self.joined = False
 		self.public = None
 		self.colors = {}    # player name -> "#rrggbb"
+		self.disconnected = []   # names of players whose connection dropped (their seat is kept for them)
 		self.kinds = {}     # bot name -> "easy" | "normal" | "hard" (for the UI only)
 		self.host = None    # name of the host
 		self.writer = None
@@ -81,6 +82,8 @@ class Client:
 	def _learn(self, msg):
 		if "colors" in msg:
 			self.colors = dict(msg["colors"])
+		if "disconnected" in msg:
+			self.disconnected = list(msg["disconnected"])
 		if "kinds" in msg:
 			self.kinds = dict(msg["kinds"])
 		if "host" in msg:
