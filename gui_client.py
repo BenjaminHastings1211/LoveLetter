@@ -722,7 +722,7 @@ class App:
 			if disc:
 				for j, v in enumerate(disc):
 					bx, by = L.disc_xy(pid, j)
-					items.append(c.create_image(bx, by, image=self.card_img(v, dh), tags="cards"))
+					items.append(c.create_image(bx, by, image=self.card_img(v, dh)))
 			if pid == me and self.pending_card is not None and self.selected_card is None:
 				# a card is picked up: this is where it is played
 				bx, by = L.disc_xy(pid, len(disc))
@@ -812,8 +812,9 @@ class App:
 			cx, cy = mx0 + 30, (my0 - 10) if pid in L.plate_below else (my1 + 10)
 			bubbles._round_rect(c, cx - 27, cy - 14, cx + 27, cy + 14, 11, fill=PLATE, outline=ACCENT, width=2, tags="clock")
 			c.create_text(cx, cy, text="%ds" % left, fill=ACCENT, font=("Helvetica", 16, "bold"), tags="clock")
-		# ... and under the cards in play, in this order from the bottom: discards, hands, cards in flight, shields, the clock
-		for layer in ("cards", "hand", "sprite", "shield", "clock"):
+		# ... and under the cards in play, in this order from the bottom: hands, cards in flight, shields, the clock
+		# (discarded cards count as table, like the deck, so the dashed "play here" box still shows over them)
+		for layer in ("hand", "sprite", "shield", "clock"):
 			c.tag_raise(layer)
 
 
