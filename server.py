@@ -46,6 +46,7 @@ BOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py") 
 JOIN_TIMEOUT = 30              # a connection must send "join" within this long
 MAX_BAD_MESSAGES = 5
 SEAT_GRACE = 45                # seconds a human who left the lobby (or a spectator) keeps their place, so their token still works
+DEAL_GATE_TIMEOUT = 20          # ... for the start of a round, whose reshuffle and deal take longer
 GATE_TIMEOUT = 10               # most seconds the game waits for every player's screen to finish showing a move before it carries on
 RESET_GRACE = 90               # seconds a room with no human connected waits for someone to come back (a rejoin with a token) before it resets
 MAX_WRITE_BUFFER = 1 << 20     # drop clients that stop reading
@@ -737,7 +738,8 @@ class Server:
 	# step (the turn and its clock, a bot's thinking time) waits until each seated human's client has said it is done
 	# ("done" with the gate's id, sent when its animation queue has run dry up to the "gate" message), or GATE_TIMEOUT.
 
-	def _gate(self, then):
+	def _gate(self, then, timeout=None):
+		timeout = timeout or GATE_TIMEOUT
 		self._cancel_gate()
 		waiting = {s for s in self.sessions.values() if s.conn is not None and not s.is_bot and not s.spectator}
 		if not waiting:
@@ -745,7 +747,7 @@ class Server:
 			return
 		self._gate_id += 1
 		self._gate_state = {"id": self._gate_id, "waiting": waiting, "then": then,
-			"timer": asyncio.get_running_loop().call_later(GATE_TIMEOUT, self._gate_release, self._gate_id, True)}
+			"timer": asyncio.get_running_loop().call_later(timeout, self._gate_release, self._gate_id, True), "timeout": timeout}
 		for s in waiting:
 			s.push({"type": "gate", "id": self._gate_id})
 
@@ -771,7 +773,7 @@ class Server:
 		if g is None or g["id"] != gate_id:
 			return
 		if timed_out:
-			log.info("%s did not finish showing the move in %ds, carrying on without them", ", ".join(s.name for s in g["waiting"]), GATE_TIMEOUT)
+			log.info("%s did not finish showing the move in %ds, carrying on without them", ", ".join(s.name for s in g["waiting"]), g["timeout"])
 		self._cancel_gate()
 		g["then"]()
 
@@ -860,7 +862,7 @@ class Server:
 		for s in self.sessions.values():
 			s.push({"type": "round_start", "public": public, "hand": self._hand(s.pid)})
 		self._log_round_start()
-		self._gate(self._next_turn)       # the deal has to be shown on every screen first
+		self._gate(self._next_turn, DEAL_GATE_TIMEOUT)       # the reshuffle and the deal have to be shown on every screen first
 
 	# back to the lobby, keeping everyone still connected (and the bots) so more players can join
 	def cmd_end(self):

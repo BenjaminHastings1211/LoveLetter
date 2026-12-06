@@ -722,7 +722,7 @@ class App:
 			if disc:
 				for j, v in enumerate(disc):
 					bx, by = L.disc_xy(pid, j)
-					items.append(c.create_image(bx, by, image=self.card_img(v, dh)))
+					items.append(c.create_image(bx, by, image=self.card_img(v, dh), tags="cards"))
 			if pid == me and self.pending_card is not None and self.selected_card is None:
 				# a card is picked up: this is where it is played
 				bx, by = L.disc_xy(pid, len(disc))
@@ -773,19 +773,19 @@ class App:
 		for sp in self.sprites:
 			if isinstance(sp, TextSprite):
 				size = max(8, int(sp.size))
-				c.create_text(sp.x + 2, sp.y + 3, text=sp.text, fill="#06150d", font=("Helvetica", size, "bold"))
-				c.create_text(sp.x, sp.y, text=sp.text, fill=sp.color, font=("Helvetica", size, "bold"))
+				c.create_text(sp.x + 2, sp.y + 3, text=sp.text, fill="#06150d", font=("Helvetica", size, "bold"), tags="sprite")
+				c.create_text(sp.x, sp.y, text=sp.text, fill=sp.color, font=("Helvetica", size, "bold"), tags="sprite")
 			else:
-				c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws))
+				c.create_image(sp.x, sp.y, image=self.card_img(sp.key, sp.h, sp.ws), tags="sprite")
 				if sp.badge:     # the ? or X laid on the card
-					c.create_image(sp.x, sp.y, image=self.art_img(sp.badge, sp.h * BADGE_SIZE))
+					c.create_image(sp.x, sp.y, image=self.art_img(sp.badge, sp.h * BADGE_SIZE), tags="sprite")
 
 		# a protected player's mat wears a shield, above everything else on the table
 		for pid in L.ids:
 			if t.protected.get(pid) and t.alive.get(pid, True) and not t.in_lobby and not t.showdown:
 				x0, y0, x1, y1 = L.mat(pid)
 				fade = t.shield_fade[pid].v if pid in t.shield_fade else 1.0
-				c.create_image((x0 + x1) / 2, (y0 + y1) / 2, image=self.shield_img(L.card_h * SHIELD_SIZE, fade))
+				c.create_image((x0 + x1) / 2, (y0 + y1) / 2, image=self.shield_img(L.card_h * SHIELD_SIZE, fade), tags="shield")
 
 		# chat bubbles: above the mats but under every card, plate and shield (tagged and slid in under them afterwards)
 		now = time.monotonic()
@@ -800,8 +800,7 @@ class App:
 			bubbles.draw(c, b["lines"], line_h, box, ph[0], ph[1], TABLE, runs=b.get("runs"), measure=self.bubble_font.measure)
 		for item in c.find_all()[first_bubble_item:]:
 			c.addtag_withtag("bubble", item)
-		if c.find_withtag("bubble") and c.find_withtag("mat"):
-			c.tag_raise("bubble", "mat")
+		c.tag_raise("bubble")       # above the deck, the set-aside pile, plates and the scoreboard ...
 
 		# the turn's seconds, last of all so nothing (a card in flight, the shield, a chat bubble) covers them: on the
 		# edge of the mat opposite the name plate, left corner (the right one is for chat bubbles)
@@ -811,8 +810,11 @@ class App:
 			self._clock_shown = left
 			mx0, my0, mx1, my1 = L.mat(pid)
 			cx, cy = mx0 + 30, (my0 - 10) if pid in L.plate_below else (my1 + 10)
-			bubbles._round_rect(c, cx - 27, cy - 14, cx + 27, cy + 14, 11, fill=PLATE, outline=ACCENT, width=2)
-			c.create_text(cx, cy, text="%ds" % left, fill=ACCENT, font=("Helvetica", 16, "bold"))
+			bubbles._round_rect(c, cx - 27, cy - 14, cx + 27, cy + 14, 11, fill=PLATE, outline=ACCENT, width=2, tags="clock")
+			c.create_text(cx, cy, text="%ds" % left, fill=ACCENT, font=("Helvetica", 16, "bold"), tags="clock")
+		# ... and under the cards in play, in this order from the bottom: discards, hands, cards in flight, shields, the clock
+		for layer in ("cards", "hand", "sprite", "shield", "clock"):
+			c.tag_raise(layer)
 
 
 	def end_round(self, text, game_over):

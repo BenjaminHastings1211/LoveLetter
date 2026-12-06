@@ -15,6 +15,8 @@ from table import Sprite, TextSprite, Num, CARD_ASPECT
 FLY = 0.6        # seconds for one card to cross the table
 STAGGER = 0.22   # gap between cards in the deal
 PAUSE = 0.3      # breather between steps of a turn
+GATHER_SEAT_GAP = 0.3   # gathering the cards back to the deck: seconds between one seat's cards starting and the next seat's
+GATHER_CARD_GAP = 0.06  # ... and between the cards of one seat
 SHOWN_H = 1.5    # height, in card heights, of a card hovering over the middle of a mat (peek, accusation)
 
 
@@ -503,18 +505,22 @@ class Scenes:
 		Nothing to do, and nothing shown, when the table is already empty (the first round of a game)."""
 		def build():
 			t, L = self.t, self.layout()
-			cards = []        # (key it has now, where it is, size)
+			groups = []       # one list per seat, in seat order (clockwise from the viewer), the set-aside pile last: (key it has now, where it is, size)
 			for pid in t.order():
+				cards = []
 				for j, v in enumerate(t.discards.get(pid) or []):
 					cards.append((v, L.disc_xy(pid, j), L.card_h))
 				hand = t.hands.get(pid) or []
 				for j, key in enumerate(hand):
 					cards.append((key, L.hand_xy(pid, j, len(hand)), L.hand_h(pid)))
+				if cards:
+					groups.append(cards)
 			aside = t.aside
-			for k in range(aside):
-				cards.append(("back", L.stack_top(L.aside_xy(), aside - k), L.card_h))
-			if not cards:
+			if aside:
+				groups.append([("back", L.stack_top(L.aside_xy(), aside - k), L.card_h) for k in range(aside)])
+			if not groups:
 				return Wait(0)
+			cards = [(key, src, h, g * GATHER_SEAT_GAP + j * GATHER_CARD_GAP) for g, group in enumerate(groups) for j, (key, src, h) in enumerate(group)]
 			# they are all in the air now, so take them off the table
 			for pid in list(t.discards):
 				t.discards[pid] = []
@@ -527,7 +533,7 @@ class Scenes:
 			def landed():
 				t.deck += 1
 			flights = []
-			for i, (key, src, h) in enumerate(cards):
+			for i, (key, src, h, delay) in enumerate(cards):
 				dst = L.stack_top(L.deck_xy(), base + i + 1)       # each one lands on top of the last
 				# the card is taken off the table above, so it is put in the air at once: one that waits its turn to fly
 				# (the set-aside card is the last) stays where it was instead of vanishing and popping back
@@ -537,7 +543,7 @@ class Scenes:
 				def land(s=s):
 					self.sprites.remove(s)
 					landed()
-				flights.append(Seq(Wait(i * 0.05), self.move(s, "back", dst, L.card_h), Call(land)))
+				flights.append(Seq(Wait(delay), self.move(s, "back", dst, L.card_h), Call(land)))
 			return Seq(Par(*flights), Wait(0.3))
 		return Lazy(build)
 
