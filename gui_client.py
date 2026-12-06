@@ -548,10 +548,22 @@ class App:
 			self.img_cache[k] = ImageTk.PhotoImage(self.img_src[key].resize((width, height), Image.LANCZOS))
 		return self.img_cache[k]
 
-	def shield_img(self, size):
+	def shield_img(self, size, fade=1.0):
 		"""The shield shown over a protected player's mat, `size` px square. Keeps its transparency, and is a little
-		see-through so the cards under it can still be made out."""
-		return self.art_img("shield", size, SHIELD_OPACITY)
+		see-through so the cards under it can still be made out. fade < 1: on its way in (steps of 1/16 are cached)."""
+		img = self.art_img("shield", size, SHIELD_OPACITY)
+		level = round(fade * 16)
+		if level >= 16:
+			return img
+		size = max(2, int(round(size / 2)) * 2)
+		k = ("shield-fade", size, level)
+		if k not in self.img_cache:
+			src = self.img_src["shield"]
+			side = max(src.size)
+			faded = src.copy()
+			faded.putalpha(src.getchannel("A").point(lambda a: int(a * level / 16)))
+			self.img_cache[k] = ImageTk.PhotoImage(faded.resize((max(1, round(src.width * size / side)), max(1, round(src.height * size / side))), Image.LANCZOS))
+		return self.img_cache[k]
 
 	def art_img(self, key, size, opacity=1.0):
 		"""A pack's non-card picture (shield, accuse, wrong) fitted into a `size` px square, keeping its transparency."""
@@ -728,7 +740,7 @@ class App:
 				outline, width = GOOD, 4
 			pad = 10
 			mx0, my0, mx1, my1 = L.mat(pid)
-			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, fill=(SEAT_HOVER if (target_cb and pid == self.hover) else SEAT) if alive else SEAT_OUT, outline=outline, width=width)
+			bg = c.create_rectangle(mx0 - pad, my0 - pad, mx1 + pad, my1 + pad, tags="mat", fill=(SEAT_HOVER if (target_cb and pid == self.hover) else SEAT) if alive else SEAT_OUT, outline=outline, width=width)
 			c.tag_lower(bg)
 			if target_cb:
 				for it in items + [bg]:
@@ -772,10 +784,12 @@ class App:
 		for pid in L.ids:
 			if t.protected.get(pid) and t.alive.get(pid, True) and not t.in_lobby and not t.showdown:
 				x0, y0, x1, y1 = L.mat(pid)
-				c.create_image((x0 + x1) / 2, (y0 + y1) / 2, image=self.shield_img(L.card_h * SHIELD_SIZE))
+				fade = t.shield_fade[pid].v if pid in t.shield_fade else 1.0
+				c.create_image((x0 + x1) / 2, (y0 + y1) / 2, image=self.shield_img(L.card_h * SHIELD_SIZE, fade))
 
-		# chat bubbles over the top, they may cover other players' things for a moment
+		# chat bubbles: above the mats but under every card, plate and shield (tagged and slid in under them afterwards)
 		now = time.monotonic()
+		first_bubble_item = len(c.find_all())
 		for key, b in self.bubbles.items():
 			ph = bubbles.phase(now - b["t0"], b["dur"])
 			if ph is None or key not in L.seat:
@@ -784,6 +798,10 @@ class App:
 			size = (max(self.bubble_font.measure(s) for s in b["lines"]) + 2 * bubbles.PAD, line_h * len(b["lines"]) + 2 * bubbles.PAD)
 			box = bubbles.place(L.mat(key), size, (W, H), below=key not in L.plate_below)
 			bubbles.draw(c, b["lines"], line_h, box, ph[0], ph[1], TABLE, runs=b.get("runs"), measure=self.bubble_font.measure)
+		for item in c.find_all()[first_bubble_item:]:
+			c.addtag_withtag("bubble", item)
+		if c.find_withtag("bubble") and c.find_withtag("mat"):
+			c.tag_raise("bubble", "mat")
 
 		# the turn's seconds, last of all so nothing (a card in flight, the shield, a chat bubble) covers them: on the
 		# edge of the mat opposite the name plate, left corner (the right one is for chat bubbles)

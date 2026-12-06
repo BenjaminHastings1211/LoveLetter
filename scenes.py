@@ -10,7 +10,7 @@ Adding a new effect = write a method here that returns a Seq/Par of fly() and fr
 """
 
 from anim import Seq, Par, Wait, Tween, Call, Lazy, ease_in_out, ease_out
-from table import Sprite, TextSprite, CARD_ASPECT
+from table import Sprite, TextSprite, Num, CARD_ASPECT
 
 FLY = 0.6        # seconds for one card to cross the table
 STAGGER = 0.22   # gap between cards in the deal
@@ -402,6 +402,16 @@ class Scenes:
 			return Seq(*steps)
 		return Lazy(build)
 
+	def protect(self, pid):
+		"""Handmaid: the shield fades in over the player's mat while the card is played."""
+		def build():
+			t = self.t
+			fade = Num(0.0)
+			t.shield_fade[pid] = fade
+			t.protected[pid] = True
+			return Seq(Tween(fade, {"v": 1.0}, 0.8, ease_out), Call(lambda: t.shield_fade.pop(pid, None)))
+		return Lazy(build)
+
 	def award(self, pid, slot=0):
 		"""One point: a "+1" grows over the player's mat, glides to their row on the scoreboard, and the score
 		goes up when it arrives. `slot` shifts where it starts so several for the same player do not sit on top
@@ -496,7 +506,15 @@ class Scenes:
 			flights = []
 			for i, (key, src, h) in enumerate(cards):
 				dst = L.stack_top(L.deck_xy(), base + i + 1)       # each one lands on top of the last
-				flights.append(Seq(Wait(i * 0.05), self.fly(key, "back", src, dst, h, L.card_h, landed)))
+				# the card is taken off the table above, so it is put in the air at once: one that waits its turn to fly
+				# (the set-aside card is the last) stays where it was instead of vanishing and popping back
+				s = Sprite(key, src[0], src[1], h)
+				self.sprites.append(s)
+
+				def land(s=s):
+					self.sprites.remove(s)
+					landed()
+				flights.append(Seq(Wait(i * 0.05), self.move(s, "back", dst, L.card_h), Call(land)))
 			return Seq(Par(*flights), Wait(0.3))
 		return Lazy(build)
 
@@ -541,6 +559,8 @@ class Scenes:
 			steps += [Wait(PAUSE), self.to_discard(ev.discard_by, ev.discard)]
 			if ev.card_value == 5 and ev.eliminated is None and ev.target_pid is not None:
 				steps += [Wait(PAUSE), self.draw(ev.target_pid, hand[0].value if (ev.target_pid == me and hand) else None)]
+		if ev.card_value == 4:       # Handmaid: protection starts as the card lands
+			steps += [Wait(0.1), self.protect(ev.pid)]
 		# the action has played out: now say what happened, and score it
 		if text:
 			steps.append(Call(lambda: self.log(text)))

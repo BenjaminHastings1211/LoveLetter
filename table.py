@@ -39,6 +39,7 @@ class Table:
 		self.aside_incoming = 0  # cards flying to the pile right now, so each one lands on its own layer
 		self.in_lobby = False  # waiting for the game to start: seats and a full deck, no points yet
 		self.showdown = False  # the round is over and the cards are being turned over: protection no longer matters
+		self.shield_fade = {}  # pid -> Num 0..1: a shield that is fading in as the Handmaid is played, before the real state says protected
 		self.board_rank = []   # scoreboard order as last shown, so players who tie keep the order they were in
 
 	def _copy_public(self, public, me):
