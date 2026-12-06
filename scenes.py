@@ -388,7 +388,8 @@ class Scenes:
 		def build():
 			t = self.t
 			order = [p for p in t.order() if p in shown]
-			steps = [Call(lambda: setattr(t, "showdown", True)),     # protection is over, its shields come off
+			steps = [self.fade_out(list(t.protected)),               # protection is over, its shields fade away
+				Call(lambda: setattr(t, "showdown", True)),
 				self.face_off(order, shown, [p for p in order if p not in winners], [p for p in order if p in winners], "seats", "pile", True),
 				Wait(PAUSE), self.award_all(public=public)]
 
@@ -411,6 +412,28 @@ class Scenes:
 			t.protected[pid] = True
 			return Seq(Tween(fade, {"v": 1.0}, 0.8, ease_out), Call(lambda: t.shield_fade.pop(pid, None)))
 		return Lazy(build)
+
+	def fade_out(self, pids):
+		"""The shields of these players fade away (those that are not showing one are skipped), then they are unprotected."""
+		def build():
+			t = self.t
+			steps = []
+			for pid in pids:
+				if not t.protected.get(pid) or not t.alive.get(pid, True):     # no shield on screen, nothing to fade
+					continue
+				fade = Num(1.0)
+				t.shield_fade[pid] = fade
+
+				def done(pid=pid):
+					t.protected[pid] = False
+					t.shield_fade.pop(pid, None)
+				steps.append(Seq(Tween(fade, {"v": 0.0}, 0.6, ease_in), Call(done)))
+			return Par(*steps) if steps else Wait(0)
+		return Lazy(build)
+
+	def fade_lost(self, public):
+		"""fade_out for everyone the server no longer calls protected."""
+		return Lazy(lambda: self.fade_out([p for p in self.t.protected if not public.protected.get(p, False)]))
 
 	def award(self, pid, slot=0):
 		"""One point: a "+1" grows over the player's mat, glides to their row on the scoreboard, and the score
@@ -567,8 +590,11 @@ class Scenes:
 		if ev.point_for is not None:      # a Guard hit; the round win (if this ended the round) comes with the showdown
 			steps += [Wait(PAUSE / 2), self.award_all({ev.point_for: 1})]
 		nxt = public.turn_player_id
+		# a shield whose protection ends now (the Handmaid's player is up again) fades out as their turn begins
 		if nxt is not None:
-			steps += [Wait(PAUSE), self.draw(nxt, hand[-1].value if (nxt == me and hand) else None, "deck")]
+			steps += [Wait(PAUSE), Par(self.fade_lost(public), self.draw(nxt, hand[-1].value if (nxt == me and hand) else None, "deck"))]
+		else:
+			steps.append(self.fade_lost(public))
 
 		def commit():
 			t = self.t
