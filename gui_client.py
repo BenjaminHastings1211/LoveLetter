@@ -1050,164 +1050,30 @@ class App:
 		self.client.play(action)
 
 
-
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("name", nargs="?")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=9000)
-    parser.add_argument("--token")
-    args = parser.parse_args()
+	parser = argparse.ArgumentParser()
+	parser.add_argument("name", nargs="?")
+	parser.add_argument("--host", default="127.0.0.1")
+	parser.add_argument("--port", type=int, default=9000)
+	parser.add_argument("--token")
+	args = parser.parse_args()
 
-    root = tk.Tk()
-    root.title("Love Letter")
-    root.geometry("380x390")
-    root.resizable(False, False)
-
-    # Window styling
-    root.configure(bg="#f5eee6")
-
-    name_var = tk.StringVar(value=args.name or "")
-    host_var = tk.StringVar(value=args.host)
-    port_var = tk.StringVar(value=str(args.port))
-    token_var = tk.StringVar(value=args.token or "")
-
-    result = {}
-
-    def join():
-        name = name_var.get().strip()
-        host = host_var.get().strip()
-        token = token_var.get().strip()
-
-        if not name:
-            messagebox.showerror("Love Letter", "Please enter your name.")
-            return
-
-        if not host:
-            messagebox.showerror("Love Letter", "Please enter a server host.")
-            return
-
-        try:
-            port = int(port_var.get())
-            if not 1 <= port <= 65535:
-                raise ValueError
-        except ValueError:
-            messagebox.showerror(
-                "Love Letter",
-                "Please enter a valid port (1-65535)."
-            )
-            return
-
-        result["name"] = name
-        result["host"] = host
-        result["port"] = port
-        result["token"] = token or None
-        root.quit()
-
-    def label(text):
-        return tk.Label(
-            root,
-            text=text,
-            bg="#f5eee6",
-            fg="#49352d",
-            font=("Arial", 10, "bold")
-        )
-
-    def entry(variable, show=None):
-        return tk.Entry(
-            root,
-            textvariable=variable,
-            font=("Arial", 11),
-            relief="flat",
-            bg="white",
-            fg="#49352d",
-            insertbackground="#49352d",
-            show=show
-        )
-
-    # Header
-    tk.Label(
-        root,
-        text="LOVE LETTER",
-        bg="#f5eee6",
-        fg="#9b3945",
-        font=("Georgia", 24, "bold")
-    ).pack(pady=(22, 3))
-
-    tk.Label(
-        root,
-        text="Join a game",
-        bg="#f5eee6",
-        fg="#806e61",
-        font=("Arial", 11)
-    ).pack(pady=(0, 18))
-
-    # Form
-    form = tk.Frame(root, bg="#f5eee6")
-    form.pack(fill="x", padx=40)
-
-    label("YOUR NAME").pack(in_=form, anchor="w")
-    entry(name_var).pack(in_=form, fill="x", ipady=7, pady=(5, 13))
-
-    label("SERVER ADDRESS").pack(in_=form, anchor="w")
-    entry(host_var).pack(in_=form, fill="x", ipady=7, pady=(5, 13))
-
-    label("PORT").pack(in_=form, anchor="w")
-    entry(port_var).pack(in_=form, fill="x", ipady=7, pady=(5, 13))
-
-    label("REJOIN TOKEN (OPTIONAL)").pack(in_=form, anchor="w")
-    entry(token_var, show="*").pack(
-        in_=form, fill="x", ipady=7, pady=(5, 18)
-    )
-
-    # Join button
-    tk.Button(
-        root,
-        text="JOIN GAME",
-        command=join,
-        bg="#9b3945",
-        fg="white",
-        activebackground="#7e2935",
-        activeforeground="white",
-        font=("Arial", 11, "bold"),
-        relief="flat",
-        cursor="hand2",
-        pady=10
-    ).pack(fill="x", padx=40)
-
-    root.bind("<Return>", lambda event: join())
-
-    root.mainloop()
-
-    if not result:
-        return
-
-    name = result["name"]
-    host = result["host"]
-    port = result["port"]
-    token = result["token"]
-
-    app_root = tk.Tk()
-    app_root.withdraw()
-
-    app = App(app_root, name, host, port, token)
-
-    try:
-        app_root.mainloop()
-        if not app.joined_ok:
-            print(
-                app.fail or "Could not join: closed before joining",
-                file=sys.stderr
-            )
-            sys.exit(1)
-    finally:
-        if app.joined_ok and app.client.token:
-            print(
-                "\nTo rejoin your seat:\n  " +
-                rejoin_command(
-                    app.my_name, host, port, app.client.token
-                )
-            )
+	root = tk.Tk()
+	root.withdraw()      # shown by App.joined() once the server accepts us
+	name = args.name
+	if not name:
+		name = simpledialog.askstring("Love Letter", "Your name:", parent=root)
+		if not name:
+			return
+	app = App(root, name, args.host, args.port, args.token)
+	try:
+		root.mainloop()
+		if not app.joined_ok:
+			print(app.fail or "Could not join: closed before joining", file=sys.stderr)
+			sys.exit(1)
+	finally:       # closed, crashed or interrupted: say how to get the seat back
+		if app.joined_ok and app.client.token:
+			print("\nTo rejoin your seat:\n  " + rejoin_command(app.my_name, args.host, args.port, app.client.token))
 
 
 if __name__ == '__main__':
