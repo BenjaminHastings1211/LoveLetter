@@ -3,7 +3,7 @@
 
 
 ```
-git clone https://github.com/BenjaminHastings1211/LoveLetter.git
+cd ~/Downloads/LoveLetter
 python3 -m venv .venv
 pip3 install -r requirements.txt
 ```
